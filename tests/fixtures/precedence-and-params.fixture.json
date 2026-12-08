@@ -1,0 +1,31 @@
+{
+  "testCase": "Precedence, Badfilter, Regex & Removeparam",
+  "url": "https://publisher.test/article",
+  "requests": [
+    {
+      "url": "https://critical-tracker.example.test/beacon.js",
+      "type": "SCRIPT",
+      "expectedVerdict": "BLOCKED"
+    },
+    {
+      "url": "https://doubleclick.net/whitelist-demo",
+      "type": "SCRIPT",
+      "expectedVerdict": "ALLOWED_BY_EXCEPTION"
+    },
+    {
+      "url": "https://deprecated-broken-rule.test/app.js",
+      "type": "SCRIPT",
+      "expectedVerdict": "UNMODIFIED"
+    },
+    {
+      "url": "https://cdn.adnet.test/banner300.js",
+      "type": "SCRIPT",
+      "expectedVerdict": "BLOCKED"
+    },
+    {
+      "url": "https://publisher.test/story?id=7&fbclid=abc123&utm_source=x",
+      "type": "DOCUMENT",
+      "expectedVerdict": "PARAM_STRIPPED"
+    }
+  ]
+}

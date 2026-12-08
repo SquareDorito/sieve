@@ -1,0 +1,27 @@
+{
+  "testCase": "Anti-Adblock Trap: Video Hub Wall",
+  "url": "https://videoplatform.test/watch",
+  "requests": [
+    {
+      "url": "https://videoplatform.test/ad-broker.js",
+      "type": "SCRIPT",
+      "expectedVerdict": "REDIRECTED",
+      "expectedRedirect": "noopjs"
+    },
+    {
+      "url": "https://videoplatform.test/anti-adblock.js",
+      "type": "SCRIPT",
+      "expectedVerdict": "REDIRECTED",
+      "expectedRedirect": "noopjs"
+    },
+    {
+      "url": "https://videoplatform.test/player.js",
+      "type": "SCRIPT",
+      "expectedVerdict": "UNMODIFIED"
+    }
+  ],
+  "expectedHiddenSelectors": [
+    "div[data-ad-slot]",
+    ".ad-overlay-wall"
+  ]
+}

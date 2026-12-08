@@ -1,0 +1,45 @@
+name: Sieve CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  rust-and-wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install wasm-pack
+        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+      - name: Cargo test & clippy
+        run: |
+          cargo test --workspace
+          cargo clippy --workspace --all-targets -- -D warnings
+      - name: Build WASM core
+        run: wasm-pack build crates/engine-wasm --target web --release --out-dir ../../packages/extension/src/wasm
+      - name: Compile snapshot & replay deterministic fixtures
+        run: |
+          cargo run --release -p sieve-filter-cli -- compile --input lists/starter-rules.txt --output packages/extension/public/rules.bin
+          cargo run --release -p sieve-filter-cli -- dnr-export --input lists/starter-rules.txt --output packages/extension/public/dnr-ruleset.json
+          cargo run --release -p sieve-filter-cli -- replay --snapshot packages/extension/public/rules.bin --fixture tests/fixtures/video-hub-wall.fixture.json --fixture tests/fixtures/precedence-and-params.fixture.json
+      - name: Differential fuzz smoke test against Brave adblock-rust
+        run: cargo run --release -p sieve-corpus-fuzzer -- --rules lists/starter-rules.txt --synthetic 10000
+      - name: Setup pnpm & Node
+        uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Typecheck, test, and build TypeScript packages + Chrome MV3 extension
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+          pnpm test
+          pnpm build

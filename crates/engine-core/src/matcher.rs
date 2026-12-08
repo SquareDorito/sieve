@@ -570,10 +570,15 @@ impl Engine {
             candidates.dedup();
         }
 
-        let scanned = candidates.len();
+        let has_query = ctx.url.contains('?');
+        let mut scanned = 0usize;
 
         for rule_idx in candidates {
             let rule = &self.rules[rule_idx as usize];
+            if (rule.flags & flags::HAS_REMOVEPARAM) != 0 && !has_query {
+                continue;
+            }
+            scanned += 1;
 
             // --- Stage 1: Integer Bitmask & Domain Scope Filters ---
             if let Some(reject_reason) =

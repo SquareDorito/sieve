@@ -199,3 +199,92 @@ export function collectNewTokens(
     visit(descendants[i]!);
   }
 }
+
+const REVEAL_STYLE_ATTR = "data-sieve-reveal";
+let tooltipEl: HTMLDivElement | null = null;
+let hoverCleanup: (() => void) | null = null;
+
+/**
+ * Toggles the DevTools "Reveal Hidden Elements" debug overlay:
+ * overrides cosmetic hiding with a 2px dashed #FF3B30 outline and hover metadata tooltip.
+ */
+export function setRevealHidden(enabled: boolean, selectors: readonly string[]): void {
+  const hidingStyles = document.querySelectorAll<HTMLStyleElement>(`style[${STYLE_ATTR}]`);
+  for (let i = 0; i < hidingStyles.length; i++) {
+    hidingStyles[i]!.disabled = enabled;
+  }
+
+  // Toggle inline-hidden procedural nodes too
+  const procNodes = document.querySelectorAll<HTMLElement>('[data-sieve-hidden="1"]');
+  for (let i = 0; i < procNodes.length; i++) {
+    const el = procNodes[i]!;
+    if (enabled) {
+      el.style.removeProperty("display");
+      el.style.setProperty("outline", "2px dashed #FF3B30", "important");
+      el.style.setProperty("outline-offset", "-2px", "important");
+    } else {
+      el.style.removeProperty("outline");
+      el.style.removeProperty("outline-offset");
+      el.style.setProperty("display", "none", "important");
+    }
+  }
+
+  document.querySelector(`style[${REVEAL_STYLE_ATTR}]`)?.remove();
+  hoverCleanup?.();
+  hoverCleanup = null;
+  tooltipEl?.remove();
+  tooltipEl = null;
+
+  if (!enabled) return;
+
+  const unique = Array.from(new Set(selectors.filter((s) => s.trim().length > 0)));
+  if (unique.length > 0) {
+    const styleEl = document.createElement("style");
+    styleEl.setAttribute(REVEAL_STYLE_ATTR, "1");
+    styleEl.textContent = `${unique.join(",\n")} {\n  outline: 2px dashed #FF3B30 !important;\n  outline-offset: -2px !important;\n}\n`;
+    (document.head ?? document.documentElement)?.appendChild(styleEl);
+  }
+
+  tooltipEl = document.createElement("div");
+  tooltipEl.style.cssText =
+    "position:fixed;z-index:2147483647;pointer-events:none;display:none;" +
+    "padding:4px 8px;border-radius:4px;background:#1C1B19;color:#FAF9F6;" +
+    "font:11px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;box-shadow:0 2px 8px rgba(0,0,0,0.25);";
+  document.documentElement.appendChild(tooltipEl);
+
+  const onMove = (ev: MouseEvent) => {
+    if (!tooltipEl) return;
+    const target = ev.target instanceof Element ? ev.target : null;
+    if (!target) {
+      tooltipEl.style.display = "none";
+      return;
+    }
+    let matchedSel: string | null = null;
+    if (target.getAttribute("data-sieve-hidden")) {
+      matchedSel = "(procedural rule)";
+    } else {
+      for (const sel of unique) {
+        try {
+          if (target.matches(sel)) {
+            matchedSel = sel;
+            break;
+          }
+        } catch {
+          // Ignore invalid selector
+        }
+      }
+    }
+    if (!matchedSel) {
+      tooltipEl.style.display = "none";
+      return;
+    }
+    const rect = target.getBoundingClientRect();
+    tooltipEl.textContent = `${matchedSel} (${Math.round(rect.width)}×${Math.round(rect.height)})`;
+    tooltipEl.style.left = `${Math.min(ev.clientX + 12, window.innerWidth - 260)}px`;
+    tooltipEl.style.top = `${Math.min(ev.clientY + 12, window.innerHeight - 36)}px`;
+    tooltipEl.style.display = "block";
+  };
+
+  document.addEventListener("mousemove", onMove, true);
+  hoverCleanup = () => document.removeEventListener("mousemove", onMove, true);
+}

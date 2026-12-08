@@ -76,11 +76,23 @@ export interface RedirectEvent {
   surrogateId: string;
 }
 
+export interface AntiAdblockProbeEvent {
+  kind: "probe";
+  id: string;
+  tabId: number;
+  timestamp: number;
+  probeType: "bait_element" | "property_trap" | "shadow_dom";
+  detail: string;
+  selectorOrProperty: string;
+  recommendedRule: string | null;
+}
+
 export type TelemetryEvent =
   | NetworkDecisionEvent
   | CosmeticMatchEvent
   | ScriptletInjectionEvent
-  | RedirectEvent;
+  | RedirectEvent
+  | AntiAdblockProbeEvent;
 
 export interface EngineStats {
   network_rule_count: number;

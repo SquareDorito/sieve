@@ -2,6 +2,7 @@ import {
   DEVTOOLS_PORT_NAME,
   RING_BUFFER_CAPACITY,
   TELEMETRY_FLUSH_INTERVAL_MS,
+  type AntiAdblockProbeEvent,
   type BackgroundToDevToolsMessage,
   type CandidateTraceEntry,
   type ContentScriptRequest,
@@ -343,6 +344,26 @@ chrome.runtime.onConnect.addListener((port) => {
         bootMs,
       };
       port.postMessage(initPayload);
+
+      // Inject lightweight MAIN-world diagnostic probe while DevTools is open
+      if (msg.tabId >= 0) {
+        chrome.scripting
+          .executeScript({
+            target: { tabId: msg.tabId },
+            world: "MAIN",
+            files: ["page-probe.js"],
+          })
+          .catch(() => {});
+      }
+    } else if (msg.type === "TOGGLE_REVEAL_HIDDEN") {
+      if (msg.tabId >= 0) {
+        chrome.tabs
+          .sendMessage(msg.tabId, {
+            type: "SET_REVEAL_HIDDEN",
+            enabled: msg.enabled,
+          })
+          .catch(() => {});
+      }
     } else if (msg.type === "CLEAR_LOG") {
       const tab = tabStates.get(msg.tabId);
       if (tab) {
@@ -411,6 +432,20 @@ chrome.runtime.onConnect.addListener((port) => {
       ports?.delete(port);
       if (ports && ports.size === 0) {
         devToolsPorts.delete(boundTabId);
+        // Detach MAIN-world probe and disable reveal overlay when DevTools closes
+        chrome.scripting
+          .executeScript({
+            target: { tabId: boundTabId },
+            world: "MAIN",
+            func: () => {
+              const w = window as unknown as { __sieveDetachProbe?: () => void };
+              w.__sieveDetachProbe?.();
+            },
+          })
+          .catch(() => {});
+        chrome.tabs
+          .sendMessage(boundTabId, { type: "SET_REVEAL_HIDDEN", enabled: false })
+          .catch(() => {});
       }
     }
   });
@@ -497,6 +532,27 @@ chrome.runtime.onMessage.addListener(
           msg.ids,
         ) as string[];
         sendResponse({ selectors: selectors ?? [] } satisfies GenericCosmeticResponse);
+        return;
+      }
+
+      if (msg.type === "REPORT_PROBE_EVENT") {
+        const tabId = sender.tab?.id ?? -1;
+        if (tabId >= 0) {
+          const tab = getOrCreateTab(tabId);
+          const ev: AntiAdblockProbeEvent = {
+            kind: "probe",
+            id: `probe-${tabId}-${++eventSeq}`,
+            tabId,
+            timestamp: Date.now(),
+            probeType: msg.probeType,
+            detail: msg.detail,
+            selectorOrProperty: msg.selectorOrProperty,
+            recommendedRule: msg.recommendedRule,
+          };
+          tab.ring.push(ev);
+          enqueueTelemetry(tabId, ev);
+        }
+        sendResponse({ ok: true });
         return;
       }
 

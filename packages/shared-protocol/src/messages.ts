@@ -11,6 +11,7 @@ export const TELEMETRY_FLUSH_INTERVAL_MS = 50;
 export type DevToolsToBackgroundMessage =
   | { type: "INIT_TAB"; tabId: number }
   | { type: "CLEAR_LOG"; tabId: number }
+  | { type: "TOGGLE_REVEAL_HIDDEN"; tabId: number; enabled: boolean }
   | {
       type: "APPLY_SANDBOX_RULES";
       tabId: number;
@@ -86,6 +87,13 @@ export type ContentScriptRequest =
       url: string;
       classes: string[];
       ids: string[];
+    }
+  | {
+      type: "REPORT_PROBE_EVENT";
+      probeType: "bait_element" | "property_trap" | "shadow_dom";
+      detail: string;
+      selectorOrProperty: string;
+      recommendedRule: string | null;
     };
 
 export interface CosmeticInitResponse {

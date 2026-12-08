@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   DEVTOOLS_PORT_NAME,
   RING_BUFFER_CAPACITY,
+  type AntiAdblockProbeEvent,
   type BackgroundToDevToolsMessage,
   type DevToolsToBackgroundMessage,
   type EngineStats,
@@ -11,14 +12,22 @@ import {
 import { TraceWaterfall } from "./panels/TraceWaterfall.js";
 import { CandidateFunnel } from "./panels/CandidateFunnel.js";
 import { RuleSandbox } from "./panels/RuleSandbox.js";
+import { OriginGraph } from "./panels/OriginGraph.js";
+import { AntiAdblockPanel } from "./panels/AntiAdblockPanel.js";
+import {
+  buildFixtureBundle,
+  downloadFixtureBundle,
+} from "./export/fixture-exporter.js";
 import "./styles.css";
 
-type ActiveTab = "requests" | "sandbox";
+type ActiveTab = "requests" | "origins" | "xray" | "sandbox";
 type VerdictFilter = "ALL" | "BLOCKED" | "ALLOWED" | "MODIFIED";
 
 export function InspectorApp() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("requests");
   const [events, setEvents] = useState<NetworkDecisionEvent[]>([]);
+  const [probes, setProbes] = useState<AntiAdblockProbeEvent[]>([]);
+  const [revealHidden, setRevealHidden] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [verdictFilter, setVerdictFilter] = useState<VerdictFilter>("ALL");
@@ -52,7 +61,11 @@ export function InspectorApp() {
         const netEvents = msg.events.filter(
           (e): e is NetworkDecisionEvent => e.kind === "network",
         );
+        const probeEvents = msg.events.filter(
+          (e): e is AntiAdblockProbeEvent => e.kind === "probe",
+        );
         setEvents(netEvents);
+        setProbes(probeEvents);
         setStats(msg.stats);
         setBootMs(msg.bootMs);
         setSandboxInitial(msg.sandboxRules);
@@ -61,6 +74,12 @@ export function InspectorApp() {
         const incoming = msg.events.filter(
           (e): e is NetworkDecisionEvent => e.kind === "network",
         );
+        const incomingProbes = msg.events.filter(
+          (e): e is AntiAdblockProbeEvent => e.kind === "probe",
+        );
+        if (incomingProbes.length > 0) {
+          setProbes((prev) => prev.concat(incomingProbes).slice(-200));
+        }
         if (incoming.length === 0) return;
         setEvents((prev) => {
           const merged = prev.concat(incoming);
@@ -129,10 +148,33 @@ export function InspectorApp() {
 
   const handleClear = () => {
     setEvents([]);
+    setProbes([]);
     setSelectedId(null);
     if (tabIdRef.current >= 0) {
       post({ type: "CLEAR_LOG", tabId: tabIdRef.current });
     }
+  };
+
+  const handleToggleReveal = () => {
+    const next = !revealHidden;
+    setRevealHidden(next);
+    if (tabIdRef.current >= 0) {
+      post({ type: "TOGGLE_REVEAL_HIDDEN", tabId: tabIdRef.current, enabled: next });
+    }
+  };
+
+  const handleExportFixture = () => {
+    const bundle = buildFixtureBundle(events, sandboxInitial);
+    downloadFixtureBundle(bundle);
+  };
+
+  const handleApplyRecommendedRule = (rule: string) => {
+    const merged = sandboxInitial.trim()
+      ? `${sandboxInitial.trim()}\n${rule}`
+      : rule;
+    setSandboxInitial(merged);
+    handleApplySandbox(merged, true);
+    setActiveTab("sandbox");
   };
 
   const handleLint = (rulesText: string) => {
@@ -169,6 +211,22 @@ export function InspectorApp() {
             onClick={() => setActiveTab("requests")}
           >
             Requests
+          </button>
+          <button
+            type="button"
+            className="sieve-tab"
+            data-active={activeTab === "origins"}
+            onClick={() => setActiveTab("origins")}
+          >
+            Origins
+          </button>
+          <button
+            type="button"
+            className="sieve-tab"
+            data-active={activeTab === "xray"}
+            onClick={() => setActiveTab("xray")}
+          >
+            X-Ray{probes.length > 0 ? ` (${probes.length})` : ""}
           </button>
           <button
             type="button"
@@ -210,14 +268,27 @@ export function InspectorApp() {
                 </button>
               ))}
             </div>
-            <button
-              type="button"
-              className="sieve-btn"
-              style={{ marginLeft: "auto" }}
-              onClick={handleClear}
-            >
-              Clear
-            </button>
+            <div style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
+              <button
+                type="button"
+                className="sieve-btn"
+                data-active={revealHidden}
+                onClick={handleToggleReveal}
+              >
+                Reveal
+              </button>
+              <button
+                type="button"
+                className="sieve-btn"
+                onClick={handleExportFixture}
+                disabled={events.length === 0}
+              >
+                Export
+              </button>
+              <button type="button" className="sieve-btn" onClick={handleClear}>
+                Clear
+              </button>
+            </div>
           </div>
 
           <main className="sieve-main">
@@ -234,6 +305,19 @@ export function InspectorApp() {
             )}
           </main>
         </>
+      ) : activeTab === "origins" ? (
+        <main className="sieve-main">
+          <OriginGraph events={events} />
+        </main>
+      ) : activeTab === "xray" ? (
+        <main className="sieve-main">
+          <AntiAdblockPanel
+            probes={probes}
+            revealHidden={revealHidden}
+            onToggleReveal={handleToggleReveal}
+            onApplyRecommendedRule={handleApplyRecommendedRule}
+          />
+        </main>
       ) : (
         <main className="sieve-main">
           {sandboxLoaded && (

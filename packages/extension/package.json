@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "vite build && esbuild src/content/cosmetic-early.ts --bundle --format=iife --target=es2022 --outfile=dist/chrome/content.js --minify && esbuild src/content/scriptlets-main.ts --bundle --format=iife --target=es2022 --outfile=dist/chrome/scriptlets-main.js --minify",
+    "build": "vite build && esbuild src/content/cosmetic-early.ts --bundle --format=iife --target=es2022 --outfile=dist/chrome/content.js --minify && esbuild src/content/scriptlets-main.ts --bundle --format=iife --target=es2022 --outfile=dist/chrome/scriptlets-main.js --minify && esbuild src/content/page-probe.ts --bundle --format=iife --target=es2022 --outfile=dist/chrome/page-probe.js --minify",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run"
   },

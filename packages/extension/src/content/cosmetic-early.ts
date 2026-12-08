@@ -8,6 +8,7 @@ import {
   applyProceduralRules,
   collectNewTokens,
   injectHidingCss,
+  setRevealHidden,
 } from "./cosmetic-dom.js";
 
 const hostname = location.hostname.toLowerCase();
@@ -16,7 +17,41 @@ const pageUrl = location.href;
 if (hostname) {
   const seenClasses = new Set<string>();
   const seenIds = new Set<string>();
+  const appliedEarlySelectors = new Set<string>();
   const appliedGenericSelectors = new Set<string>();
+
+  // Forward DevTools MAIN-world probe messages to background telemetry
+  window.addEventListener("message", (ev: MessageEvent) => {
+    if (ev.source !== window) return;
+    const data = ev.data as {
+      __sieveProbe?: boolean;
+      probeType?: "bait_element" | "property_trap" | "shadow_dom";
+      detail?: string;
+      selectorOrProperty?: string;
+      recommendedRule?: string | null;
+    } | null;
+    if (!data?.__sieveProbe || !data.probeType) return;
+    chrome.runtime
+      .sendMessage({
+        type: "REPORT_PROBE_EVENT",
+        probeType: data.probeType,
+        detail: data.detail ?? "",
+        selectorOrProperty: data.selectorOrProperty ?? "",
+        recommendedRule: data.recommendedRule ?? null,
+      } satisfies ContentScriptRequest)
+      .catch(() => {});
+  });
+
+  // Listen for Reveal Hidden Elements toggle from DevTools
+  chrome.runtime.onMessage.addListener((msg: { type?: string; enabled?: boolean }) => {
+    if (msg?.type === "SET_REVEAL_HIDDEN") {
+      const allSelectors = [
+        ...Array.from(appliedEarlySelectors),
+        ...Array.from(appliedGenericSelectors),
+      ];
+      setRevealHidden(Boolean(msg.enabled), allSelectors);
+    }
+  });
 
   let pendingClasses: string[] = [];
   let pendingIds: string[] = [];
@@ -97,6 +132,7 @@ if (hostname) {
         return;
       }
       if (resp.cssSelectors.length > 0) {
+        for (const s of resp.cssSelectors) appliedEarlySelectors.add(s);
         injectHidingCss("early", resp.cssSelectors);
       }
       proceduralRules = resp.procedural;

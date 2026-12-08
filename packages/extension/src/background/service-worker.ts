@@ -8,6 +8,7 @@ import {
   type EngineStats,
   type MatchedRuleInfo,
   type NetworkDecisionEvent,
+  type PauseRule,
   type PopupRequest,
   type PopupStateResponse,
   type RuleLintWarning,
@@ -16,10 +17,13 @@ import {
 } from "@sieve/shared-protocol";
 import initWasm, { WasmEngine, lintFilterRules } from "../wasm/sieve_engine_wasm.js";
 import { RingBuffer } from "./ring-buffer.js";
+import { compileSandboxToDnrRules } from "./dnr-compiler.js";
 import {
-  buildSiteAllowlistDnrRules,
-  compileSandboxToDnrRules,
-} from "./dnr-compiler.js";
+  buildPauseDnrRules,
+  extractBaseDomain,
+  findMatchingPauseRule,
+  normalizeExactUrl,
+} from "./pause-rules.js";
 
 interface WasmTracedResult {
   result: {
@@ -54,7 +58,7 @@ let bootMs = 0;
 let initPromise: Promise<void> | null = null;
 
 let globalEnabled = true;
-const disabledHosts = new Set<string>();
+let pauseRules: PauseRule[] = [];
 const tabStates = new Map<number, TabState>();
 const tabSandboxEngines = new Map<number, WasmEngine>();
 const devToolsPorts = new Map<number, Set<chrome.runtime.Port>>();
@@ -112,13 +116,20 @@ async function loadPersistedSettings(): Promise<void> {
   try {
     const stored = await chrome.storage.local.get(STORAGE_KEY_SETTINGS);
     const data = stored[STORAGE_KEY_SETTINGS] as
-      | { globalEnabled?: boolean; disabledHosts?: string[] }
+      | { globalEnabled?: boolean; pauseRules?: PauseRule[]; disabledHosts?: string[] }
       | undefined;
     if (data) {
       globalEnabled = data.globalEnabled ?? true;
-      disabledHosts.clear();
-      for (const h of data.disabledHosts ?? []) {
-        disabledHosts.add(h.toLowerCase());
+      if (Array.isArray(data.pauseRules)) {
+        pauseRules = data.pauseRules;
+      } else if (Array.isArray(data.disabledHosts)) {
+        // Migrate legacy host-only list
+        pauseRules = data.disabledHosts.map((h) => ({
+          scope: "host",
+          value: h.toLowerCase(),
+        }));
+      } else {
+        pauseRules = [];
       }
       await syncDnrGlobalAndSiteRules();
     }
@@ -131,7 +142,7 @@ async function persistSettings(): Promise<void> {
   await chrome.storage.local.set({
     [STORAGE_KEY_SETTINGS]: {
       globalEnabled,
-      disabledHosts: Array.from(disabledHosts),
+      pauseRules,
     },
   });
 }
@@ -149,10 +160,7 @@ async function syncDnrGlobalAndSiteRules(): Promise<void> {
       .filter((r) => r.id >= SITE_ALLOWLIST_BASE_ID && r.id < SITE_ALLOWLIST_BASE_ID + 10_000)
       .map((r) => r.id);
 
-    const addRules = buildSiteAllowlistDnrRules(
-      Array.from(disabledHosts),
-      SITE_ALLOWLIST_BASE_ID,
-    );
+    const addRules = buildPauseDnrRules(pauseRules, SITE_ALLOWLIST_BASE_ID);
 
     await chrome.declarativeNetRequest.updateDynamicRules({
       removeRuleIds,
@@ -232,8 +240,9 @@ chrome.webRequest.onBeforeRequest.addListener(
     }
 
     const sourceUrl = details.initiator || tab.url || details.url;
-    const pageHost = tab.hostname || safeHostname(sourceUrl);
-    const paused = !globalEnabled || (pageHost !== "" && disabledHosts.has(pageHost));
+    const pageUrl = tab.url || sourceUrl;
+    const matchedPause = findMatchingPauseRule(pageUrl, pauseRules);
+    const paused = !globalEnabled || matchedPause !== null;
 
     const activeEngine = tabSandboxEngines.get(details.tabId) ?? engine;
     if (!activeEngine) {
@@ -256,9 +265,9 @@ chrome.webRequest.onBeforeRequest.addListener(
         },
         candidates_scanned: 0,
         candidates: [],
-        precedence_summary: globalEnabled
-          ? `Protection paused on ${pageHost}.`
-          : "Sieve is globally paused.",
+        precedence_summary: !globalEnabled
+          ? "Sieve is globally paused."
+          : `Protection paused (${matchedPause?.scope.replace("_", " ")}: ${matchedPause?.value}).`,
       };
     } else {
       traced = activeEngine.matchRequestTraced(
@@ -410,11 +419,16 @@ chrome.runtime.onMessage.addListener(
 
       if (msg.type === "GET_POPUP_STATE") {
         const tab = tabStates.get(msg.tabId);
-        const host = msg.hostname.toLowerCase();
+        const pageUrl = msg.url || tab?.url || "";
+        const host = safeHostname(pageUrl);
+        const baseDomain = extractBaseDomain(host);
+        const matchedPauseRule = findMatchingPauseRule(pageUrl, pauseRules);
         const resp: PopupStateResponse = {
           globalEnabled,
-          siteDisabled: host !== "" && disabledHosts.has(host),
+          url: normalizeExactUrl(pageUrl),
           hostname: host,
+          baseDomain,
+          matchedPauseRule,
           blockedOnTab: tab?.blockedCount ?? 0,
           totalOnTab: tab?.totalCount ?? 0,
           networkRuleCount: engineStats?.network_rule_count ?? 0,
@@ -426,18 +440,22 @@ chrome.runtime.onMessage.addListener(
         await persistSettings();
         await syncDnrGlobalAndSiteRules();
         sendResponse({ ok: true, globalEnabled });
-      } else if (msg.type === "SET_SITE_DISABLED") {
-        const host = msg.hostname.toLowerCase();
-        if (host) {
-          if (msg.disabled) {
-            disabledHosts.add(host);
-          } else {
-            disabledHosts.delete(host);
+      } else if (msg.type === "SET_PAUSE_RULE") {
+        const normalizedValue =
+          msg.scope === "exact_url"
+            ? normalizeExactUrl(msg.value)
+            : msg.value.trim().toLowerCase();
+        if (normalizedValue) {
+          pauseRules = pauseRules.filter(
+            (r) => !(r.scope === msg.scope && r.value === normalizedValue),
+          );
+          if (msg.paused) {
+            pauseRules.push({ scope: msg.scope, value: normalizedValue });
           }
           await persistSettings();
           await syncDnrGlobalAndSiteRules();
         }
-        sendResponse({ ok: true, siteDisabled: disabledHosts.has(host) });
+        sendResponse({ ok: true });
       }
     })();
     return true;

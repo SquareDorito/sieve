@@ -1,29 +1,39 @@
 import { useEffect, useState } from "react";
-import type { PopupRequest, PopupStateResponse } from "@sieve/shared-protocol";
+import type {
+  PauseScope,
+  PopupRequest,
+  PopupStateResponse,
+} from "@sieve/shared-protocol";
 import "./popup.css";
 
 export function Popup() {
   const [state, setState] = useState<PopupStateResponse | null>(null);
   const [tabId, setTabId] = useState<number>(-1);
+  const [selectedScope, setSelectedScope] = useState<PauseScope>("host");
+
+  const refresh = async (activeTabId: number, activeUrl: string) => {
+    const resp = (await chrome.runtime.sendMessage({
+      type: "GET_POPUP_STATE",
+      tabId: activeTabId,
+      url: activeUrl,
+    } satisfies PopupRequest)) as PopupStateResponse;
+    setState(resp);
+    if (resp.matchedPauseRule) {
+      setSelectedScope(resp.matchedPauseRule.scope);
+    } else if (resp.baseDomain && resp.baseDomain === resp.hostname) {
+      setSelectedScope("base_domain");
+    } else {
+      setSelectedScope("host");
+    }
+  };
 
   useEffect(() => {
     void (async () => {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       const activeTabId = tab?.id ?? -1;
-      let hostname = "";
-      try {
-        if (tab?.url) hostname = new URL(tab.url).hostname;
-      } catch {
-        hostname = "";
-      }
+      const activeUrl = tab?.url ?? "";
       setTabId(activeTabId);
-
-      const resp = (await chrome.runtime.sendMessage({
-        type: "GET_POPUP_STATE",
-        tabId: activeTabId,
-        hostname,
-      } satisfies PopupRequest)) as PopupStateResponse;
-      setState(resp);
+      await refresh(activeTabId, activeUrl);
     })();
   }, []);
 
@@ -38,15 +48,58 @@ export function Popup() {
     if (tabId >= 0) chrome.tabs.reload(tabId).catch(() => {});
   };
 
+  const valueForScope = (s: PopupStateResponse, scope: PauseScope): string => {
+    if (scope === "base_domain") return s.baseDomain;
+    if (scope === "host") return s.hostname;
+    return s.url;
+  };
+
   const toggleSite = async () => {
     if (!state || !state.hostname) return;
-    const nextDisabled = !state.siteDisabled;
+    const isPaused = state.matchedPauseRule !== null;
+
+    if (isPaused && state.matchedPauseRule) {
+      // Resume by removing the matching saved pause rule
+      await chrome.runtime.sendMessage({
+        type: "SET_PAUSE_RULE",
+        scope: state.matchedPauseRule.scope,
+        value: state.matchedPauseRule.value,
+        paused: false,
+      } satisfies PopupRequest);
+    } else {
+      // Pause at the selected scope
+      const targetVal = valueForScope(state, selectedScope);
+      await chrome.runtime.sendMessage({
+        type: "SET_PAUSE_RULE",
+        scope: selectedScope,
+        value: targetVal,
+        paused: true,
+      } satisfies PopupRequest);
+    }
+
+    await refresh(tabId, state.url);
+    if (tabId >= 0) chrome.tabs.reload(tabId).catch(() => {});
+  };
+
+  const handleScopeChange = async (nextScope: PauseScope) => {
+    setSelectedScope(nextScope);
+    if (!state || !state.matchedPauseRule || state.matchedPauseRule.scope === nextScope) {
+      return;
+    }
+    // If already paused, seamlessly switch the persisted pause scope
     await chrome.runtime.sendMessage({
-      type: "SET_SITE_DISABLED",
-      hostname: state.hostname,
-      disabled: nextDisabled,
+      type: "SET_PAUSE_RULE",
+      scope: state.matchedPauseRule.scope,
+      value: state.matchedPauseRule.value,
+      paused: false,
     } satisfies PopupRequest);
-    setState({ ...state, siteDisabled: nextDisabled });
+    await chrome.runtime.sendMessage({
+      type: "SET_PAUSE_RULE",
+      scope: nextScope,
+      value: valueForScope(state, nextScope),
+      paused: true,
+    } satisfies PopupRequest);
+    await refresh(tabId, state.url);
     if (tabId >= 0) chrome.tabs.reload(tabId).catch(() => {});
   };
 
@@ -60,7 +113,24 @@ export function Popup() {
     );
   }
 
-  const siteActive = state.globalEnabled && !state.siteDisabled;
+  const isPaused = state.matchedPauseRule !== null;
+  const siteActive = state.globalEnabled && !isPaused;
+  const hasSubdomain = state.baseDomain !== "" && state.baseDomain !== state.hostname;
+
+  const scopes: Array<{ id: PauseScope; label: string }> = hasSubdomain
+    ? [
+        { id: "base_domain", label: "Domain" },
+        { id: "host", label: "Subdomain" },
+        { id: "exact_url", label: "URL" },
+      ]
+    : [
+        { id: "base_domain", label: "Domain" },
+        { id: "exact_url", label: "URL" },
+      ];
+
+  const activeTarget = valueForScope(state, selectedScope);
+  const displayTarget =
+    selectedScope === "exact_url" ? compactUrl(activeTarget) : activeTarget;
 
   return (
     <div className="popup">
@@ -81,13 +151,13 @@ export function Popup() {
       {state.hostname && (
         <div className="popup-card">
           <div className="popup-row">
-            <span className="popup-host" title={state.hostname}>
-              {state.hostname}
+            <span className="popup-host" title={activeTarget}>
+              {displayTarget}
             </span>
             <button
               type="button"
               role="switch"
-              aria-label={`Filter on ${state.hostname}`}
+              aria-label={`Filter on ${displayTarget}`}
               aria-checked={siteActive}
               disabled={!state.globalEnabled}
               className="toggle"
@@ -95,6 +165,20 @@ export function Popup() {
             >
               <span className="toggle-thumb" />
             </button>
+          </div>
+
+          <div className="scope-pills" role="group" aria-label="Pause scope">
+            {scopes.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                className="scope-pill"
+                data-active={selectedScope === s.id}
+                onClick={() => handleScopeChange(s.id)}
+              >
+                {s.label}
+              </button>
+            ))}
           </div>
         </div>
       )}
@@ -116,4 +200,13 @@ export function Popup() {
       </div>
     </div>
   );
+}
+
+function compactUrl(raw: string): string {
+  try {
+    const u = new URL(raw);
+    return `${u.host}${u.pathname}${u.search}`;
+  } catch {
+    return raw;
+  }
 }

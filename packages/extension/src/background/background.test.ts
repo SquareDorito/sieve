@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { RingBuffer } from "./ring-buffer.js";
+import { compileSandboxToDnrRules } from "./dnr-compiler.js";
 import {
-  buildSiteAllowlistDnrRules,
-  compileSandboxToDnrRules,
-} from "./dnr-compiler.js";
+  buildPauseDnrRules,
+  extractBaseDomain,
+  findMatchingPauseRule,
+} from "./pause-rules.js";
 
 describe("RingBuffer", () => {
   it("caps capacity and preserves chronological order on wrap-around", () => {
@@ -69,13 +71,35 @@ describe("dnr-compiler", () => {
     expect(rules[3]?.condition.urlFilter).toBeUndefined();
   });
 
-  it("builds high-priority allowAllRequests rules for disabled sites", () => {
-    const rules = buildSiteAllowlistDnrRules(["example.com"]);
-    expect(rules).toHaveLength(1);
-    expect(rules[0]).toMatchObject({
-      priority: 100,
-      action: { type: "allowAllRequests" },
-      condition: { requestDomains: ["example.com"], resourceTypes: ["main_frame"] },
+  it("matches and compiles base_domain, host, and exact_url pause rules accurately", () => {
+    expect(extractBaseDomain("sub.news.co.uk")).toBe("news.co.uk");
+    expect(extractBaseDomain("app.example.com")).toBe("example.com");
+
+    const rules = [
+      { scope: "base_domain" as const, value: "example.com" },
+      { scope: "host" as const, value: "docs.site.org" },
+      { scope: "exact_url" as const, value: "https://shop.test/checkout?step=2" },
+    ];
+
+    expect(findMatchingPauseRule("https://sub.example.com/page", rules)?.scope).toBe(
+      "base_domain",
+    );
+    expect(findMatchingPauseRule("https://docs.site.org/guide", rules)?.scope).toBe("host");
+    expect(findMatchingPauseRule("https://blog.site.org/post", rules)).toBeNull();
+    expect(
+      findMatchingPauseRule("https://shop.test/checkout?step=2#pay", rules)?.scope,
+    ).toBe("exact_url");
+    expect(findMatchingPauseRule("https://shop.test/checkout?step=3", rules)).toBeNull();
+
+    const dnr = buildPauseDnrRules(rules);
+    expect(dnr).toHaveLength(3);
+    expect(dnr[0]?.condition).toMatchObject({ requestDomains: ["example.com"] });
+    expect(dnr[1]?.condition).toMatchObject({
+      requestDomains: ["docs.site.org"],
+      urlFilter: "|http*://docs.site.org^",
+    });
+    expect(dnr[2]?.condition).toMatchObject({
+      urlFilter: "|https://shop.test/checkout?step=2|",
     });
   });
 });

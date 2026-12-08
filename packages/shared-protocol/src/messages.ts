@@ -46,15 +46,24 @@ export type BackgroundToDevToolsMessage =
       warnings: RuleLintWarning[];
     };
 
+export type PauseScope = "base_domain" | "host" | "exact_url";
+
+export interface PauseRule {
+  scope: PauseScope;
+  value: string;
+}
+
 export type PopupRequest =
-  | { type: "GET_POPUP_STATE"; tabId: number; hostname: string }
+  | { type: "GET_POPUP_STATE"; tabId: number; url: string }
   | { type: "SET_GLOBAL_ENABLED"; enabled: boolean }
-  | { type: "SET_SITE_DISABLED"; hostname: string; disabled: boolean };
+  | { type: "SET_PAUSE_RULE"; scope: PauseScope; value: string; paused: boolean };
 
 export interface PopupStateResponse {
   globalEnabled: boolean;
-  siteDisabled: boolean;
+  url: string;
   hostname: string;
+  baseDomain: string;
+  matchedPauseRule: PauseRule | null;
   blockedOnTab: number;
   totalOnTab: number;
   networkRuleCount: number;

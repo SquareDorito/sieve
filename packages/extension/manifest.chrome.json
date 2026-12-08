@@ -46,6 +46,21 @@
         "id": "ruleset_starter",
         "enabled": true,
         "path": "dnr-ruleset.json"
+      },
+      {
+        "id": "ruleset_2",
+        "enabled": true,
+        "path": "dnr-ruleset-2.json"
+      },
+      {
+        "id": "ruleset_3",
+        "enabled": true,
+        "path": "dnr-ruleset-3.json"
+      },
+      {
+        "id": "ruleset_4",
+        "enabled": true,
+        "path": "dnr-ruleset-4.json"
       }
     ]
   },

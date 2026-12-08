@@ -61,7 +61,7 @@ enum Commands {
         #[arg(long, required = true)]
         fixture: Vec<PathBuf>,
     },
-    /// Export high-priority network rules to a Chrome MV3 declarativeNetRequest JSON ruleset.
+    /// Export high-priority network rules to Chrome MV3 declarativeNetRequest JSON ruleset(s).
     DnrExport {
         #[arg(short, long, required = true)]
         input: Vec<PathBuf>,
@@ -69,6 +69,9 @@ enum Commands {
         output: PathBuf,
         #[arg(long, default_value_t = 30_000)]
         max_rules: usize,
+        /// Number of static ruleset shards (each up to `max_rules` rules).
+        #[arg(long, default_value_t = 4)]
+        shards: usize,
     },
     /// Fetch enabled upstream filter lists declared in lists/sources.json.
     Fetch {
@@ -165,6 +168,10 @@ struct DnrCondition {
     #[serde(skip_serializing_if = "Option::is_none")]
     domain_type: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    initiator_domains: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    excluded_initiator_domains: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     is_url_filter_case_sensitive: Option<bool>,
 }
 
@@ -200,7 +207,8 @@ fn run(cli: Cli) -> Result<(), String> {
             input,
             output,
             max_rules,
-        } => cmd_dnr_export(&input, &output, max_rules),
+            shards,
+        } => cmd_dnr_export(&input, &output, max_rules, shards.max(1)),
         Commands::Fetch { sources, out_dir } => cmd_fetch(&sources, &out_dir),
     }
 }
@@ -472,20 +480,25 @@ fn cmd_replay(
     }
 }
 
-fn cmd_dnr_export(inputs: &[PathBuf], output: &Path, max_rules: usize) -> Result<(), String> {
+fn cmd_dnr_export(
+    inputs: &[PathBuf],
+    output: &Path,
+    max_rules_per_shard: usize,
+    shards: usize,
+) -> Result<(), String> {
     let loaded = read_inputs(inputs)?;
-    let mut dnr_rules = Vec::new();
-    let mut next_id = 1u32;
+    let total_cap = max_rules_per_shard.saturating_mul(shards);
+    let mut all_dnr_rules = Vec::new();
 
     for (list_id, text) in &loaded {
         let report = parse_filter_list(text, *list_id);
         for rule in &report.network_rules {
-            if dnr_rules.len() >= max_rules {
+            if all_dnr_rules.len() >= total_cap {
                 break;
             }
-            if let Some(dnr) = network_rule_to_dnr(rule, next_id) {
-                dnr_rules.push(dnr);
-                next_id += 1;
+            let local_id = (all_dnr_rules.len() % max_rules_per_shard) as u32 + 1;
+            if let Some(dnr) = network_rule_to_dnr(rule, local_id) {
+                all_dnr_rules.push(dnr);
             }
         }
     }
@@ -496,24 +509,88 @@ fn cmd_dnr_export(inputs: &[PathBuf], output: &Path, max_rules: usize) -> Result
         fs::create_dir_all(parent)
             .map_err(|e| format!("failed to create '{}': {e}", parent.display()))?;
     }
-    let json = serde_json::to_string_pretty(&dnr_rules)
-        .map_err(|e| format!("failed to serialize DNR ruleset: {e}"))?;
-    fs::write(output, json).map_err(|e| format!("failed to write '{}': {e}", output.display()))?;
+
+    let stem = output
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("dnr-ruleset");
+    let ext = output.extension().and_then(|s| s.to_str()).unwrap_or("json");
+    let parent = output.parent().unwrap_or_else(|| Path::new("."));
+
+    for shard_idx in 0..shards {
+        let start = shard_idx * max_rules_per_shard;
+        let end = ((shard_idx + 1) * max_rules_per_shard).min(all_dnr_rules.len());
+        let slice = if start < all_dnr_rules.len() {
+            &all_dnr_rules[start..end]
+        } else {
+            &[]
+        };
+        let shard_path = if shard_idx == 0 {
+            output.to_path_buf()
+        } else {
+            parent.join(format!("{stem}-{}.{ext}", shard_idx + 1))
+        };
+        let json = serde_json::to_string(slice)
+            .map_err(|e| format!("failed to serialize DNR ruleset: {e}"))?;
+        fs::write(&shard_path, json)
+            .map_err(|e| format!("failed to write '{}': {e}", shard_path.display()))?;
+    }
 
     println!(
-        "Exported {} Chrome MV3 declarativeNetRequest rules -> {}",
-        dnr_rules.len(),
+        "Exported {} Chrome MV3 declarativeNetRequest rules across {} shard(s) -> {}",
+        all_dnr_rules.len(),
+        shards,
         output.display()
     );
     Ok(())
 }
 
+fn is_valid_dnr_domain(d: &str) -> bool {
+    !d.is_empty()
+        && d.is_ascii()
+        && !d.contains('*')
+        && !d.starts_with('-')
+        && !d.ends_with('-')
+        && d.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+}
+
 fn network_rule_to_dnr(rule: &NetworkRule, id: u32) -> Option<DnrRule> {
-    // Skip complex rules better handled by WASM/content scripts (e.g. $csp, $domain= hashes,
-    // redirect surrogates requiring extension resources, or complex regexes).
-    if (rule.flags & (flags::HAS_CSP | flags::HAS_INCLUDE_DOMAINS | flags::HAS_EXCLUDE_DOMAINS)) != 0 {
+    if (rule.flags & flags::HAS_CSP) != 0 {
         return None;
     }
+
+    // Validate `$domain=` initiator constraints for Chrome MV3 DNR
+    let initiator_domains = if !rule.include_domain_names.is_empty() {
+        let valid: Vec<String> = rule
+            .include_domain_names
+            .iter()
+            .filter(|d| is_valid_dnr_domain(d))
+            .cloned()
+            .collect();
+        if valid.is_empty() {
+            return None;
+        }
+        Some(valid)
+    } else {
+        None
+    };
+
+    let excluded_initiator_domains = if !rule.exclude_domain_names.is_empty() {
+        let valid: Vec<String> = rule
+            .exclude_domain_names
+            .iter()
+            .filter(|d| is_valid_dnr_domain(d))
+            .cloned()
+            .collect();
+        if valid.is_empty() {
+            None
+        } else {
+            Some(valid)
+        }
+    } else {
+        None
+    };
 
     let priority = if rule.is_important() {
         3
@@ -602,6 +679,8 @@ fn network_rule_to_dnr(rule: &NetworkRule, id: u32) -> Option<DnrRule> {
             regex_filter,
             resource_types,
             domain_type,
+            initiator_domains,
+            excluded_initiator_domains,
             is_url_filter_case_sensitive,
         },
     })

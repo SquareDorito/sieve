@@ -55,7 +55,7 @@ interface TabState {
 }
 
 const STORAGE_KEY_SETTINGS = "sieve_settings_v1";
-const STATIC_RULESET_ID = "ruleset_starter";
+const STATIC_RULESET_IDS = ["ruleset_starter", "ruleset_2", "ruleset_3", "ruleset_4"];
 const SITE_ALLOWLIST_BASE_ID = 50_000;
 
 let engine: WasmEngine | null = null;
@@ -157,8 +157,8 @@ async function syncDnrGlobalAndSiteRules(): Promise<void> {
   try {
     await chrome.declarativeNetRequest.updateEnabledRulesets(
       globalEnabled
-        ? { enableRulesetIds: [STATIC_RULESET_ID] }
-        : { disableRulesetIds: [STATIC_RULESET_ID] },
+        ? { enableRulesetIds: STATIC_RULESET_IDS }
+        : { disableRulesetIds: STATIC_RULESET_IDS },
     );
 
     const existing = await chrome.declarativeNetRequest.getDynamicRules();

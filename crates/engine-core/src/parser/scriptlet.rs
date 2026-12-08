@@ -27,7 +27,7 @@ pub fn parse_scriptlet_rule(
     let args = &parts[1..];
     let validated = validate_scriptlet(name, args).map_err(|e| e.to_string())?;
 
-    let (include_domains, exclude_domains, include_domain_names) =
+    let (include_domains, exclude_domains, include_domain_names, _) =
         parse_domain_list(domains_part, ',');
 
     Ok(ScriptletRule {

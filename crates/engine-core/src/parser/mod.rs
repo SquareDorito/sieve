@@ -172,10 +172,11 @@ fn is_valid_cosmetic_domain_prefix(prefix: &str) -> bool {
 pub(crate) fn parse_domain_list(
     raw: &str,
     sep: char,
-) -> (Vec<u64>, Vec<u64>, Vec<String>) {
+) -> (Vec<u64>, Vec<u64>, Vec<String>, Vec<String>) {
     let mut include = Vec::new();
     let mut exclude = Vec::new();
     let mut include_names = Vec::new();
+    let mut exclude_names = Vec::new();
 
     for token in raw.split(sep) {
         let trimmed = token.trim();
@@ -186,6 +187,7 @@ pub(crate) fn parse_domain_list(
             let clean = neg.trim().trim_matches('.').to_ascii_lowercase();
             if !clean.is_empty() {
                 exclude.push(hash_domain(&clean));
+                exclude_names.push(clean);
             }
         } else {
             let clean = trimmed.trim_matches('.').to_ascii_lowercase();
@@ -202,7 +204,9 @@ pub(crate) fn parse_domain_list(
     exclude.dedup();
     include_names.sort();
     include_names.dedup();
-    (include, exclude, include_names)
+    exclude_names.sort();
+    exclude_names.dedup();
+    (include, exclude, include_names, exclude_names)
 }
 
 #[cfg(test)]

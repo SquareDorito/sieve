@@ -366,8 +366,10 @@
 ||bugsnag.com^
 ||notify.bugsnag.com^
 ||sessions.bugsnag.com^
+||d2wy8f7a9ursnm.cloudfront.net^
 ||rollbar.com^
 ||sentry.io/api/$xmlhttprequest,third-party
+||sentry-cdn.com^$third-party,domain=~sentry.dev|~sentry.io
 ||browser-intake-datadoghq.com^
 ||rum.browser-intake-datadoghq.com^
 ||logs.browser-intake-datadoghq.com^

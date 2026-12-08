@@ -25,7 +25,7 @@ pub fn parse_cosmetic_rule(
         return Err("empty cosmetic selector".to_string());
     }
 
-    let (include_domains, exclude_domains, include_domain_names) =
+    let (include_domains, exclude_domains, include_domain_names, _) =
         parse_domain_list(domains_part, ',');
 
     let (base_selector, procedural_ops) = parse_procedural_selector(selector)?;

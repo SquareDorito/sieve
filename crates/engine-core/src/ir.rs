@@ -138,6 +138,12 @@ pub struct NetworkRule {
     pub include_domains: Vec<u64>,
     /// Sorted xxHash64 hashes of negated `$domain=~...` constraints.
     pub exclude_domains: Vec<u64>,
+    /// Original lowercased positive `$domain=` names (used for Chrome MV3 DNR export).
+    #[serde(default)]
+    pub include_domain_names: Vec<String>,
+    /// Original lowercased negated `$domain=~...` names (used for Chrome MV3 DNR export).
+    #[serde(default)]
+    pub exclude_domain_names: Vec<String>,
     pub redirect: Option<String>,
     pub removeparam: Option<RemoveParamSpec>,
     pub csp: Option<String>,

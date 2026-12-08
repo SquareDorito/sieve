@@ -23,6 +23,8 @@ pub fn parse_network_rule(
 
     let mut include_domains = Vec::new();
     let mut exclude_domains = Vec::new();
+    let mut include_domain_names = Vec::new();
+    let mut exclude_domain_names = Vec::new();
     let mut redirect: Option<String> = None;
     let mut removeparam: Option<RemoveParamSpec> = None;
     let mut csp: Option<String> = None;
@@ -33,6 +35,8 @@ pub fn parse_network_rule(
             &mut rule_flags,
             &mut include_domains,
             &mut exclude_domains,
+            &mut include_domain_names,
+            &mut exclude_domain_names,
             &mut redirect,
             &mut removeparam,
             &mut csp,
@@ -108,6 +112,8 @@ pub fn parse_network_rule(
         flags: rule_flags,
         include_domains,
         exclude_domains,
+        include_domain_names,
+        exclude_domain_names,
         redirect,
         removeparam,
         csp,
@@ -213,11 +219,14 @@ fn looks_like_option_list(s: &str) -> bool {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn parse_options(
     opts: &str,
     rule_flags: &mut u64,
     include_domains: &mut Vec<u64>,
     exclude_domains: &mut Vec<u64>,
+    include_domain_names: &mut Vec<String>,
+    exclude_domain_names: &mut Vec<String>,
     redirect: &mut Option<String>,
     removeparam: &mut Option<RemoveParamSpec>,
     csp: &mut Option<String>,
@@ -281,13 +290,19 @@ fn parse_options(
             }
             "domain" | "from" => {
                 let val = raw_val.ok_or_else(|| "missing value for $domain".to_string())?;
-                let (inc, exc, _) = parse_domain_list(val, '|');
+                let (inc, exc, inc_names, exc_names) = parse_domain_list(val, '|');
                 include_domains.extend(inc);
                 exclude_domains.extend(exc);
+                include_domain_names.extend(inc_names);
+                exclude_domain_names.extend(exc_names);
                 include_domains.sort_unstable();
                 include_domains.dedup();
                 exclude_domains.sort_unstable();
                 exclude_domains.dedup();
+                include_domain_names.sort();
+                include_domain_names.dedup();
+                exclude_domain_names.sort();
+                exclude_domain_names.dedup();
             }
             "redirect" | "rewrite" => {
                 let val = raw_val.ok_or_else(|| "missing value for $redirect".to_string())?;

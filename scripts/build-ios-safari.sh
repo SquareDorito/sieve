@@ -25,12 +25,14 @@ else
     --output packages/extension/dist/safari/blockerList.json
 fi
 
-echo "==> Generating iOS Safari Web Extension Xcode project in ios/Sieve..."
+BUNDLE_ID="${BUNDLE_ID:-dev.squaredorito.sieve}"
+
+echo "==> Generating iOS Safari Web Extension Xcode project in ios/Sieve (bundle ID: $BUNDLE_ID)..."
 if ! xcrun safari-web-extension-converter \
   packages/extension/dist/safari \
   --project-location "$ROOT_DIR/ios" \
   --app-name "Sieve" \
-  --bundle-identifier "dev.squaredorito.sieve" \
+  --bundle-identifier "$BUNDLE_ID" \
   --ios-only \
   --swift \
   --no-open \

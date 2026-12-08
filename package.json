@@ -7,7 +7,9 @@
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
     "wasm:build": "wasm-pack build crates/engine-wasm --target web --release --out-dir ../../packages/extension/src/wasm",
-    "snapshot:build": "cargo run --release -p sieve-filter-cli -- compile --input lists/starter-rules.txt --output packages/extension/public/rules.bin && cargo run --release -p sieve-filter-cli -- dnr-export --input lists/starter-rules.txt --output packages/extension/public/dnr-ruleset.json"
+    "lists:fetch": "cargo run --release -p sieve-filter-cli -- fetch --sources lists/sources.json --out-dir lists/upstream",
+    "snapshot:build": "cargo run --release -p sieve-filter-cli -- compile --input lists/starter-rules.txt --output packages/extension/public/rules.bin && cargo run --release -p sieve-filter-cli -- dnr-export --input lists/starter-rules.txt --output packages/extension/public/dnr-ruleset.json",
+    "snapshot:build:full": "cargo run --release -p sieve-filter-cli -- compile --input lists/starter-rules.txt --input lists/upstream/easylist.txt --input lists/upstream/easyprivacy.txt --input lists/upstream/ublock-filters.txt --input lists/custom-overrides.txt --output packages/extension/public/rules.bin && cargo run --release -p sieve-filter-cli -- dnr-export --input lists/starter-rules.txt --input lists/upstream/easylist.txt --input lists/upstream/easyprivacy.txt --input lists/upstream/ublock-filters.txt --input lists/custom-overrides.txt --output packages/extension/public/dnr-ruleset.json"
   },
   "devDependencies": {
     "turbo": "^2.5.0",

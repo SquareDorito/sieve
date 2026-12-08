@@ -18,6 +18,7 @@ build/
 
 # Generated snapshots & test outputs
 *.bin
+lists/upstream/
 test-results/
 playwright-report/
 blob-report/

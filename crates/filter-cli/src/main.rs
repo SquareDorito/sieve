@@ -70,6 +70,26 @@ enum Commands {
         #[arg(long, default_value_t = 30_000)]
         max_rules: usize,
     },
+    /// Fetch enabled upstream filter lists declared in lists/sources.json.
+    Fetch {
+        #[arg(long, default_value = "lists/sources.json")]
+        sources: PathBuf,
+        #[arg(long, default_value = "lists/upstream")]
+        out_dir: PathBuf,
+    },
+}
+
+#[derive(Debug, Deserialize)]
+struct SourcesManifest {
+    lists: Vec<SourceListEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SourceListEntry {
+    id: String,
+    name: String,
+    url: String,
+    enabled: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -181,7 +201,39 @@ fn run(cli: Cli) -> Result<(), String> {
             output,
             max_rules,
         } => cmd_dnr_export(&input, &output, max_rules),
+        Commands::Fetch { sources, out_dir } => cmd_fetch(&sources, &out_dir),
     }
+}
+
+fn cmd_fetch(sources_path: &Path, out_dir: &Path) -> Result<(), String> {
+    let raw = fs::read_to_string(sources_path)
+        .map_err(|e| format!("failed to read '{}': {e}", sources_path.display()))?;
+    let manifest: SourcesManifest = serde_json::from_str(&raw)
+        .map_err(|e| format!("invalid sources JSON '{}': {e}", sources_path.display()))?;
+
+    fs::create_dir_all(out_dir)
+        .map_err(|e| format!("failed to create '{}': {e}", out_dir.display()))?;
+
+    for entry in manifest.lists.iter().filter(|l| l.enabled) {
+        let dest = out_dir.join(format!("{}.txt", entry.id));
+        let status = std::process::Command::new("curl")
+            .args(["-fsSL", "--retry", "2", "-o"])
+            .arg(&dest)
+            .arg(&entry.url)
+            .status()
+            .map_err(|e| format!("failed to spawn curl for {}: {e}", entry.name))?;
+        if !status.success() {
+            return Err(format!("curl failed fetching {} ({})", entry.name, entry.url));
+        }
+        let content = fs::read_to_string(&dest).unwrap_or_default();
+        println!(
+            "Fetched {} ({} lines) -> {}",
+            entry.name,
+            content.lines().count(),
+            dest.display()
+        );
+    }
+    Ok(())
 }
 
 fn read_inputs(paths: &[PathBuf]) -> Result<Vec<(u16, String)>, String> {

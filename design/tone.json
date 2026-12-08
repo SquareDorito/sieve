@@ -1,0 +1,16 @@
+{
+  "generator": "tone",
+  "version": "0.2.0",
+  "updatedAt": "2026-12-08T03:01:26.106Z",
+  "config": {
+    "archetype": "wabi-kanso",
+    "surface": "washi-stone",
+    "colorMode": "light",
+    "typography": "neo-grotesk",
+    "palette": "indigo-sage",
+    "geometry": "tactile",
+    "elevation": "tonal-surface",
+    "density": "spacious",
+    "chartStyle": "minimal-spark"
+  }
+}

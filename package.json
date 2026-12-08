@@ -1,0 +1,16 @@
+{
+  "name": "sieve",
+  "private": true,
+  "packageManager": "pnpm@12.26.0",
+  "scripts": {
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "wasm:build": "wasm-pack build crates/engine-wasm --target web --release --out-dir ../../packages/extension/src/wasm",
+    "snapshot:build": "cargo run --release -p sieve-filter-cli -- compile --input lists/starter-rules.txt --output packages/extension/public/rules.bin && cargo run --release -p sieve-filter-cli -- dnr-export --input lists/starter-rules.txt --output packages/extension/public/dnr-ruleset.json"
+  },
+  "devDependencies": {
+    "turbo": "^2.5.0",
+    "typescript": "^5.8.0"
+  }
+}

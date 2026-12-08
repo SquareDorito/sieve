@@ -1,0 +1,25 @@
+{
+  "lists": [
+    {
+      "id": "easylist",
+      "name": "EasyList",
+      "url": "https://easylist.to/easylist/easylist.txt",
+      "updateIntervalHours": 24,
+      "enabled": true
+    },
+    {
+      "id": "easyprivacy",
+      "name": "EasyPrivacy",
+      "url": "https://easylist.to/easylist/easyprivacy.txt",
+      "updateIntervalHours": 24,
+      "enabled": true
+    },
+    {
+      "id": "ublock-filters",
+      "name": "uBlock Filters",
+      "url": "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters.txt",
+      "updateIntervalHours": 24,
+      "enabled": true
+    }
+  ]
+}

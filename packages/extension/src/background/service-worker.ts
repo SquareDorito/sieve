@@ -1,0 +1,461 @@
+import {
+  DEVTOOLS_PORT_NAME,
+  RING_BUFFER_CAPACITY,
+  TELEMETRY_FLUSH_INTERVAL_MS,
+  type BackgroundToDevToolsMessage,
+  type CandidateTraceEntry,
+  type DevToolsToBackgroundMessage,
+  type EngineStats,
+  type MatchedRuleInfo,
+  type NetworkDecisionEvent,
+  type PopupRequest,
+  type PopupStateResponse,
+  type RuleLintWarning,
+  type TelemetryEvent,
+  type Verdict,
+} from "@sieve/shared-protocol";
+import initWasm, { WasmEngine, lintFilterRules } from "../wasm/sieve_engine_wasm.js";
+import { RingBuffer } from "./ring-buffer.js";
+import {
+  buildSiteAllowlistDnrRules,
+  compileSandboxToDnrRules,
+} from "./dnr-compiler.js";
+
+interface WasmTracedResult {
+  result: {
+    verdict: Verdict;
+    winning_rule: MatchedRuleInfo | null;
+    redirect_target: string | null;
+    rewritten_url: string | null;
+    csp: string | null;
+  };
+  candidates_scanned: number;
+  candidates: CandidateTraceEntry[];
+  precedence_summary: string;
+}
+
+interface TabState {
+  ring: RingBuffer<TelemetryEvent>;
+  blockedCount: number;
+  totalCount: number;
+  url: string;
+  hostname: string;
+  sandboxRules: string;
+  sessionDnrIds: number[];
+}
+
+const STORAGE_KEY_SETTINGS = "sieve_settings_v1";
+const STATIC_RULESET_ID = "ruleset_starter";
+const SITE_ALLOWLIST_BASE_ID = 50_000;
+
+let engine: WasmEngine | null = null;
+let engineStats: EngineStats | null = null;
+let bootMs = 0;
+let initPromise: Promise<void> | null = null;
+
+let globalEnabled = true;
+const disabledHosts = new Set<string>();
+const tabStates = new Map<number, TabState>();
+const tabSandboxEngines = new Map<number, WasmEngine>();
+const devToolsPorts = new Map<number, Set<chrome.runtime.Port>>();
+const pendingFlush = new Map<number, TelemetryEvent[]>();
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
+let eventSeq = 0;
+
+function getOrCreateTab(tabId: number): TabState {
+  let state = tabStates.get(tabId);
+  if (!state) {
+    state = {
+      ring: new RingBuffer<TelemetryEvent>(RING_BUFFER_CAPACITY),
+      blockedCount: 0,
+      totalCount: 0,
+      url: "",
+      hostname: "",
+      sandboxRules: "",
+      sessionDnrIds: [],
+    };
+    tabStates.set(tabId, state);
+  }
+  return state;
+}
+
+function safeHostname(url: string): string {
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+async function ensureEngineReady(): Promise<void> {
+  if (engine) return;
+  if (!initPromise) {
+    initPromise = (async () => {
+      const t0 = performance.now();
+      const wasmUrl = chrome.runtime.getURL("sieve_engine_wasm_bg.wasm");
+      await initWasm({ module_or_path: wasmUrl });
+
+      const snapUrl = chrome.runtime.getURL("rules.bin");
+      const resp = await fetch(snapUrl);
+      const buf = new Uint8Array(await resp.arrayBuffer());
+      engine = WasmEngine.fromSnapshot(buf, true);
+      engineStats = engine.stats() as EngineStats;
+      bootMs = performance.now() - t0;
+
+      await loadPersistedSettings();
+    })();
+  }
+  await initPromise;
+}
+
+async function loadPersistedSettings(): Promise<void> {
+  try {
+    const stored = await chrome.storage.local.get(STORAGE_KEY_SETTINGS);
+    const data = stored[STORAGE_KEY_SETTINGS] as
+      | { globalEnabled?: boolean; disabledHosts?: string[] }
+      | undefined;
+    if (data) {
+      globalEnabled = data.globalEnabled ?? true;
+      disabledHosts.clear();
+      for (const h of data.disabledHosts ?? []) {
+        disabledHosts.add(h.toLowerCase());
+      }
+      await syncDnrGlobalAndSiteRules();
+    }
+  } catch {
+    // Ignore storage errors during cold init
+  }
+}
+
+async function persistSettings(): Promise<void> {
+  await chrome.storage.local.set({
+    [STORAGE_KEY_SETTINGS]: {
+      globalEnabled,
+      disabledHosts: Array.from(disabledHosts),
+    },
+  });
+}
+
+async function syncDnrGlobalAndSiteRules(): Promise<void> {
+  try {
+    await chrome.declarativeNetRequest.updateEnabledRulesets(
+      globalEnabled
+        ? { enableRulesetIds: [STATIC_RULESET_ID] }
+        : { disableRulesetIds: [STATIC_RULESET_ID] },
+    );
+
+    const existing = await chrome.declarativeNetRequest.getDynamicRules();
+    const removeRuleIds = existing
+      .filter((r) => r.id >= SITE_ALLOWLIST_BASE_ID && r.id < SITE_ALLOWLIST_BASE_ID + 10_000)
+      .map((r) => r.id);
+
+    const addRules = buildSiteAllowlistDnrRules(
+      Array.from(disabledHosts),
+      SITE_ALLOWLIST_BASE_ID,
+    );
+
+    await chrome.declarativeNetRequest.updateDynamicRules({
+      removeRuleIds,
+      addRules,
+    });
+  } catch (err) {
+    console.warn("[Sieve] Failed to sync DNR rules:", err);
+  }
+}
+
+function enqueueTelemetry(tabId: number, event: TelemetryEvent): void {
+  const ports = devToolsPorts.get(tabId);
+  if (!ports || ports.size === 0) return;
+
+  let queue = pendingFlush.get(tabId);
+  if (!queue) {
+    queue = [];
+    pendingFlush.set(tabId, queue);
+  }
+  queue.push(event);
+
+  if (flushTimer === null) {
+    flushTimer = setTimeout(flushAllTelemetry, TELEMETRY_FLUSH_INTERVAL_MS);
+  }
+}
+
+function flushAllTelemetry(): void {
+  flushTimer = null;
+  for (const [tabId, batch] of pendingFlush.entries()) {
+    if (batch.length === 0) continue;
+    const ports = devToolsPorts.get(tabId);
+    if (!ports || ports.size === 0) continue;
+
+    const msg: BackgroundToDevToolsMessage = {
+      type: "EVENTS_BATCH",
+      tabId,
+      events: batch,
+    };
+    for (const port of ports) {
+      try {
+        port.postMessage(msg);
+      } catch {
+        ports.delete(port);
+      }
+    }
+  }
+  pendingFlush.clear();
+}
+
+function updateBadge(tabId: number, count: number): void {
+  if (tabId < 0) return;
+  const text = !globalEnabled ? "OFF" : count > 0 ? String(count) : "";
+  chrome.action.setBadgeText({ tabId, text }).catch(() => {});
+  chrome.action
+    .setBadgeBackgroundColor({
+      tabId,
+      color: globalEnabled ? "#2B4C7E" : "#8F8A7E",
+    })
+    .catch(() => {});
+}
+
+// Observe all requests in Chrome MV3 and run shadow WASM traced evaluation for DevTools telemetry.
+chrome.webRequest.onBeforeRequest.addListener(
+  (details) => {
+    if (details.tabId < 0) return;
+    if (details.url.startsWith("chrome-extension://") || details.url.startsWith("chrome://")) {
+      return;
+    }
+
+    const tab = getOrCreateTab(details.tabId);
+    if (details.type === "main_frame") {
+      tab.url = details.url;
+      tab.hostname = safeHostname(details.url);
+      tab.blockedCount = 0;
+      tab.totalCount = 0;
+      updateBadge(details.tabId, 0);
+    }
+
+    const sourceUrl = details.initiator || tab.url || details.url;
+    const pageHost = tab.hostname || safeHostname(sourceUrl);
+    const paused = !globalEnabled || (pageHost !== "" && disabledHosts.has(pageHost));
+
+    const activeEngine = tabSandboxEngines.get(details.tabId) ?? engine;
+    if (!activeEngine) {
+      // Kick off lazy WASM boot if MV3 service worker just woke up
+      void ensureEngineReady();
+      return;
+    }
+
+    const t0 = performance.now();
+    let traced: WasmTracedResult;
+
+    if (paused) {
+      traced = {
+        result: {
+          verdict: "UNMODIFIED",
+          winning_rule: null,
+          redirect_target: null,
+          rewritten_url: null,
+          csp: null,
+        },
+        candidates_scanned: 0,
+        candidates: [],
+        precedence_summary: globalEnabled
+          ? `Protection paused on ${pageHost}.`
+          : "Sieve is globally paused.",
+      };
+    } else {
+      traced = activeEngine.matchRequestTraced(
+        details.url,
+        sourceUrl,
+        details.type,
+      ) as WasmTracedResult;
+    }
+
+    const latencyUs = (performance.now() - t0) * 1000;
+    const event: NetworkDecisionEvent = {
+      kind: "network",
+      id: `${details.tabId}-${++eventSeq}`,
+      tabId: details.tabId,
+      timestamp: details.timeStamp || Date.now(),
+      method: details.method || "GET",
+      url: details.url,
+      sourceUrl,
+      resourceType: details.type,
+      verdict: traced.result.verdict,
+      winningRule: traced.result.winning_rule,
+      redirectTarget: traced.result.redirect_target,
+      rewrittenUrl: traced.result.rewritten_url,
+      csp: traced.result.csp,
+      candidatesScanned: traced.candidates_scanned,
+      candidates: traced.candidates,
+      precedenceSummary: traced.precedence_summary,
+      latencyUs,
+    };
+
+    tab.ring.push(event);
+    tab.totalCount += 1;
+    if (event.verdict === "BLOCKED" || event.verdict === "REDIRECTED") {
+      tab.blockedCount += 1;
+      updateBadge(details.tabId, tab.blockedCount);
+    }
+
+    enqueueTelemetry(details.tabId, event);
+  },
+  { urls: ["<all_urls>"] },
+);
+
+// Persistent DevTools Inspector Port Connection
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== DEVTOOLS_PORT_NAME) return;
+
+  let boundTabId: number | null = null;
+
+  port.onMessage.addListener(async (msg: DevToolsToBackgroundMessage) => {
+    await ensureEngineReady();
+
+    if (msg.type === "INIT_TAB") {
+      boundTabId = msg.tabId;
+      let ports = devToolsPorts.get(msg.tabId);
+      if (!ports) {
+        ports = new Set();
+        devToolsPorts.set(msg.tabId, ports);
+      }
+      ports.add(port);
+
+      const tab = getOrCreateTab(msg.tabId);
+      const initPayload: BackgroundToDevToolsMessage = {
+        type: "INITIAL_STATE",
+        tabId: msg.tabId,
+        events: tab.ring.toArray(),
+        sandboxRules: tab.sandboxRules,
+        stats: engineStats,
+        bootMs,
+      };
+      port.postMessage(initPayload);
+    } else if (msg.type === "CLEAR_LOG") {
+      const tab = tabStates.get(msg.tabId);
+      if (tab) {
+        tab.ring.clear();
+        tab.blockedCount = 0;
+        tab.totalCount = 0;
+        updateBadge(msg.tabId, 0);
+      }
+    } else if (msg.type === "LINT_SANDBOX_RULES") {
+      const warnings = (lintFilterRules(msg.rulesText) as RuleLintWarning[]) ?? [];
+      port.postMessage({
+        type: "LINT_RESULT",
+        warnings,
+      } satisfies BackgroundToDevToolsMessage);
+    } else if (msg.type === "APPLY_SANDBOX_RULES") {
+      const tab = getOrCreateTab(msg.tabId);
+      tab.sandboxRules = msg.rulesText;
+
+      const t0 = performance.now();
+      const warnings = (lintFilterRules(msg.rulesText) as RuleLintWarning[]) ?? [];
+
+      // Keep sandbox isolated per tab by updating the engine's lightweight overlay
+      let activeRuleCount = 0;
+      if (engine) {
+        if (!msg.rulesText.trim()) {
+          engine.clearSandboxRules();
+          tabSandboxEngines.delete(msg.tabId);
+        } else {
+          activeRuleCount = engine.setSandboxRules(msg.rulesText);
+          tabSandboxEngines.set(msg.tabId, engine);
+        }
+      }
+      const compileMs = performance.now() - t0;
+
+      // Sync tab-scoped Chrome MV3 session DNR rules so live Chrome traffic reflects sandbox immediately
+      const baseId = 100_000 + (msg.tabId % 500) * 200;
+      const dnrRules = compileSandboxToDnrRules(msg.rulesText, msg.tabId, baseId);
+      try {
+        await chrome.declarativeNetRequest.updateSessionRules({
+          removeRuleIds: tab.sessionDnrIds,
+          addRules: dnrRules,
+        });
+        tab.sessionDnrIds = dnrRules.map((r) => r.id);
+      } catch (err) {
+        console.warn("[Sieve] Failed to update session DNR rules:", err);
+      }
+
+      port.postMessage({
+        type: "SANDBOX_APPLIED",
+        tabId: msg.tabId,
+        activeRuleCount,
+        compileMs,
+        dnrRuleCount: dnrRules.length,
+        warnings,
+      } satisfies BackgroundToDevToolsMessage);
+
+      if (msg.reloadTab) {
+        chrome.tabs.reload(msg.tabId).catch(() => {});
+      }
+    }
+  });
+
+  port.onDisconnect.addListener(() => {
+    if (boundTabId !== null) {
+      const ports = devToolsPorts.get(boundTabId);
+      ports?.delete(port);
+      if (ports && ports.size === 0) {
+        devToolsPorts.delete(boundTabId);
+      }
+    }
+  });
+});
+
+// Popup RPC Handler
+chrome.runtime.onMessage.addListener(
+  (msg: PopupRequest, _sender, sendResponse) => {
+    void (async () => {
+      await ensureEngineReady();
+
+      if (msg.type === "GET_POPUP_STATE") {
+        const tab = tabStates.get(msg.tabId);
+        const host = msg.hostname.toLowerCase();
+        const resp: PopupStateResponse = {
+          globalEnabled,
+          siteDisabled: host !== "" && disabledHosts.has(host),
+          hostname: host,
+          blockedOnTab: tab?.blockedCount ?? 0,
+          totalOnTab: tab?.totalCount ?? 0,
+          networkRuleCount: engineStats?.network_rule_count ?? 0,
+          bootMs,
+        };
+        sendResponse(resp);
+      } else if (msg.type === "SET_GLOBAL_ENABLED") {
+        globalEnabled = msg.enabled;
+        await persistSettings();
+        await syncDnrGlobalAndSiteRules();
+        sendResponse({ ok: true, globalEnabled });
+      } else if (msg.type === "SET_SITE_DISABLED") {
+        const host = msg.hostname.toLowerCase();
+        if (host) {
+          if (msg.disabled) {
+            disabledHosts.add(host);
+          } else {
+            disabledHosts.delete(host);
+          }
+          await persistSettings();
+          await syncDnrGlobalAndSiteRules();
+        }
+        sendResponse({ ok: true, siteDisabled: disabledHosts.has(host) });
+      }
+    })();
+    return true;
+  },
+);
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  const tab = tabStates.get(tabId);
+  if (tab && tab.sessionDnrIds.length > 0) {
+    chrome.declarativeNetRequest
+      .updateSessionRules({ removeRuleIds: tab.sessionDnrIds })
+      .catch(() => {});
+  }
+  tabStates.delete(tabId);
+  tabSandboxEngines.delete(tabId);
+  devToolsPorts.delete(tabId);
+  pendingFlush.delete(tabId);
+});
+
+// Eagerly warm up the WASM snapshot when the MV3 Service Worker boots.
+void ensureEngineReady();

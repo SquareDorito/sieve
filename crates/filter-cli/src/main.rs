@@ -499,8 +499,9 @@ fn network_rule_to_dnr(rule: &NetworkRule, id: u32) -> Option<DnrRule> {
     let (url_filter, regex_filter) = if rule.is_regex() {
         // Chrome DNR rejects RE2-incompatible or overly broad regexes; delegate regexes to WASM shadow/content
         return None;
-    } else if rule.pattern.is_empty() {
-        (Some("*".to_string()), None)
+    } else if rule.pattern.is_empty() || rule.pattern == "*" {
+        // Chrome MV3 DNR rejects `urlFilter: "*"`; omit `urlFilter` to match all URLs.
+        (None, None)
     } else {
         let mut uf = String::new();
         if (rule.flags & flags::DOMAIN_ANCHOR) != 0 {
@@ -519,7 +520,13 @@ fn network_rule_to_dnr(rule: &NetworkRule, id: u32) -> Option<DnrRule> {
         (Some(uf), None)
     };
 
-    let resource_types = extract_dnr_resource_types(rule.flags);
+    let resource_types = extract_dnr_resource_types(rule.flags).or_else(|| {
+        if (rule.flags & flags::HAS_REMOVEPARAM) != 0 {
+            Some(vec!["main_frame", "sub_frame", "xmlhttprequest"])
+        } else {
+            None
+        }
+    });
     let domain_type = if (rule.flags & flags::THIRD_PARTY) != 0 {
         Some("thirdParty")
     } else if (rule.flags & flags::FIRST_PARTY) != 0 {
@@ -528,7 +535,11 @@ fn network_rule_to_dnr(rule: &NetworkRule, id: u32) -> Option<DnrRule> {
         None
     };
 
-    let is_url_filter_case_sensitive = if rule.match_case() { Some(true) } else { Some(false) };
+    let is_url_filter_case_sensitive = if url_filter.is_some() {
+        Some(rule.match_case())
+    } else {
+        None
+    };
 
     Some(DnrRule {
         id,

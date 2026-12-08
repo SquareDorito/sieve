@@ -3,9 +3,10 @@
 **/*.rs.bk
 Cargo.lock
 
-# WASM build outputs
+# WASM & generated extension artifacts
 crates/engine-wasm/pkg/
 packages/extension/public/wasm/
+packages/extension/public/dnr-ruleset.json
 packages/extension/src/wasm/
 
 # Node / pnpm / Turbo

@@ -229,7 +229,8 @@ function updateBadge(tabId: number, count: number): void {
     .catch(() => {});
 }
 
-// Observe all requests in Chrome MV3 and run shadow WASM traced evaluation for DevTools telemetry.
+// Observe all requests in Chrome MV3 (skipped cleanly on iOS Safari where webRequest is unavailable).
+if (typeof chrome.webRequest !== "undefined" && chrome.webRequest?.onBeforeRequest) {
 chrome.webRequest.onBeforeRequest.addListener(
   (details) => {
     if (details.tabId < 0) return;
@@ -316,6 +317,7 @@ chrome.webRequest.onBeforeRequest.addListener(
   },
   { urls: ["<all_urls>"] },
 );
+}
 
 // Persistent DevTools Inspector Port Connection
 chrome.runtime.onConnect.addListener((port) => {

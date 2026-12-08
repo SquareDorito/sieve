@@ -73,6 +73,15 @@ enum Commands {
         #[arg(long, default_value_t = 4)]
         shards: usize,
     },
+    /// Export rules to Apple Safari Content Blocker JSON format (iOS / macOS Safari, up to 150k rules).
+    SafariExport {
+        #[arg(short, long, required = true)]
+        input: Vec<PathBuf>,
+        #[arg(short, long)]
+        output: PathBuf,
+        #[arg(long, default_value_t = 150_000)]
+        max_rules: usize,
+    },
     /// Fetch enabled upstream filter lists declared in lists/sources.json.
     Fetch {
         #[arg(long, default_value = "lists/sources.json")]
@@ -209,6 +218,11 @@ fn run(cli: Cli) -> Result<(), String> {
             max_rules,
             shards,
         } => cmd_dnr_export(&input, &output, max_rules, shards.max(1)),
+        Commands::SafariExport {
+            input,
+            output,
+            max_rules,
+        } => cmd_safari_export(&input, &output, max_rules),
         Commands::Fetch { sources, out_dir } => cmd_fetch(&sources, &out_dir),
     }
 }
@@ -721,4 +735,242 @@ fn verdict_str(v: Verdict) -> &'static str {
         Verdict::ParamStripped => "PARAM_STRIPPED",
         Verdict::Unmodified => "UNMODIFIED",
     }
+}
+
+#[derive(Debug, Serialize)]
+struct SafariRule {
+    trigger: SafariTrigger,
+    action: SafariAction,
+}
+
+#[derive(Debug, Serialize)]
+struct SafariTrigger {
+    #[serde(rename = "url-filter")]
+    url_filter: String,
+    #[serde(rename = "url-filter-is-case-sensitive", skip_serializing_if = "Option::is_none")]
+    case_sensitive: Option<bool>,
+    #[serde(rename = "resource-type", skip_serializing_if = "Option::is_none")]
+    resource_type: Option<Vec<&'static str>>,
+    #[serde(rename = "load-type", skip_serializing_if = "Option::is_none")]
+    load_type: Option<Vec<&'static str>>,
+    #[serde(rename = "if-domain", skip_serializing_if = "Option::is_none")]
+    if_domain: Option<Vec<String>>,
+    #[serde(rename = "unless-domain", skip_serializing_if = "Option::is_none")]
+    unless_domain: Option<Vec<String>>,
+}
+
+#[derive(Debug, Serialize)]
+struct SafariAction {
+    #[serde(rename = "type")]
+    action_type: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selector: Option<String>,
+}
+
+fn cmd_safari_export(inputs: &[PathBuf], output: &Path, max_rules: usize) -> Result<(), String> {
+    let loaded = read_inputs(inputs)?;
+    let mut blocking_rules = Vec::new();
+    let mut exception_rules = Vec::new();
+    let mut cosmetic_rules = Vec::new();
+
+    for (list_id, text) in &loaded {
+        let report = parse_filter_list(text, *list_id);
+
+        for rule in &report.network_rules {
+            if let Some(sr) = network_rule_to_safari(rule) {
+                if rule.is_exception() {
+                    exception_rules.push(sr);
+                } else {
+                    blocking_rules.push(sr);
+                }
+            }
+        }
+
+        for cos in &report.cosmetic_rules {
+            if cos.is_exception || cos.is_procedural() || !cos.base_selector.is_ascii() {
+                continue;
+            }
+            // WebKit Content Blocker allows at most one of if-domain / unless-domain per rule
+            let if_domain = if !cos.include_domain_names.is_empty() {
+                let valid: Vec<String> = cos
+                    .include_domain_names
+                    .iter()
+                    .filter(|d| is_valid_dnr_domain(d))
+                    .map(|d| format!("*{d}"))
+                    .collect();
+                if valid.is_empty() {
+                    continue;
+                }
+                Some(valid)
+            } else {
+                None
+            };
+            cosmetic_rules.push(SafariRule {
+                trigger: SafariTrigger {
+                    url_filter: ".*".to_string(),
+                    case_sensitive: None,
+                    resource_type: None,
+                    load_type: None,
+                    if_domain,
+                    unless_domain: None,
+                },
+                action: SafariAction {
+                    action_type: "css-display-none",
+                    selector: Some(cos.base_selector.clone()),
+                },
+            });
+        }
+    }
+
+    // Safari evaluates rules in order: blocking rules first, then exceptions (`ignore-previous-rules`),
+    // then cosmetic `css-display-none` rules.
+    let mut out = Vec::with_capacity(max_rules.min(
+        blocking_rules.len() + exception_rules.len() + cosmetic_rules.len(),
+    ));
+    let block_budget = max_rules.saturating_sub(exception_rules.len().min(10_000) + cosmetic_rules.len().min(30_000));
+    out.extend(blocking_rules.into_iter().take(block_budget));
+    out.extend(exception_rules.into_iter().take(max_rules.saturating_sub(out.len())));
+    out.extend(cosmetic_rules.into_iter().take(max_rules.saturating_sub(out.len())));
+
+    if let Some(parent) = output.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create '{}': {e}", parent.display()))?;
+    }
+    let json = serde_json::to_string(&out)
+        .map_err(|e| format!("failed to serialize Safari ruleset: {e}"))?;
+    fs::write(output, json).map_err(|e| format!("failed to write '{}': {e}", output.display()))?;
+
+    println!(
+        "Exported {} Safari Content Blocker rules -> {}",
+        out.len(),
+        output.display()
+    );
+    Ok(())
+}
+
+fn network_rule_to_safari(rule: &NetworkRule) -> Option<SafariRule> {
+    if (rule.flags & (flags::HAS_CSP | flags::HAS_REMOVEPARAM | flags::IS_REGEX)) != 0 {
+        return None;
+    }
+    if rule.pattern.is_empty() || !rule.pattern.is_ascii() {
+        return None;
+    }
+
+    // Safari Content Blocker forbids specifying BOTH `if-domain` and `unless-domain` on one rule
+    let (if_domain, unless_domain) = if !rule.include_domain_names.is_empty() {
+        if !rule.exclude_domain_names.is_empty() {
+            return None;
+        }
+        let valid: Vec<String> = rule
+            .include_domain_names
+            .iter()
+            .filter(|d| is_valid_dnr_domain(d))
+            .map(|d| format!("*{d}"))
+            .collect();
+        if valid.is_empty() {
+            return None;
+        }
+        (Some(valid), None)
+    } else if !rule.exclude_domain_names.is_empty() {
+        let valid: Vec<String> = rule
+            .exclude_domain_names
+            .iter()
+            .filter(|d| is_valid_dnr_domain(d))
+            .map(|d| format!("*{d}"))
+            .collect();
+        if valid.is_empty() {
+            (None, None)
+        } else {
+            (None, Some(valid))
+        }
+    } else {
+        (None, None)
+    };
+
+    let url_filter = pattern_to_safari_regex(rule);
+    if !url_filter.is_ascii() {
+        return None;
+    }
+
+    let load_type = if (rule.flags & flags::THIRD_PARTY) != 0 {
+        Some(vec!["third-party"])
+    } else if (rule.flags & flags::FIRST_PARTY) != 0 {
+        Some(vec!["first-party"])
+    } else {
+        None
+    };
+
+    let resource_type = extract_safari_resource_types(rule.flags);
+
+    Some(SafariRule {
+        trigger: SafariTrigger {
+            url_filter,
+            case_sensitive: if rule.match_case() { Some(true) } else { None },
+            resource_type,
+            load_type,
+            if_domain,
+            unless_domain,
+        },
+        action: SafariAction {
+            action_type: if rule.is_exception() {
+                "ignore-previous-rules"
+            } else {
+                "block"
+            },
+            selector: None,
+        },
+    })
+}
+
+fn pattern_to_safari_regex(rule: &NetworkRule) -> String {
+    let mut regex = String::with_capacity(rule.pattern.len() + 32);
+    if (rule.flags & flags::DOMAIN_ANCHOR) != 0 {
+        regex.push_str("^https?://([^/]+\\.)?");
+    } else if (rule.flags & flags::LEFT_ANCHOR) != 0 {
+        regex.push('^');
+    }
+
+    for ch in rule.pattern.chars() {
+        match ch {
+            '*' => regex.push_str(".*"),
+            '^' => regex.push_str("([/:?#]|$)"),
+            '.' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '\\' | '|' | '$' => {
+                regex.push('\\');
+                regex.push(ch);
+            }
+            c => regex.push(c),
+        }
+    }
+
+    if (rule.flags & flags::RIGHT_ANCHOR) != 0 {
+        regex.push('$');
+    }
+    regex
+}
+
+fn extract_safari_resource_types(f: u64) -> Option<Vec<&'static str>> {
+    if (f & flags::HAS_TYPE_INCLUDE) == 0 {
+        return None;
+    }
+    let mut out = Vec::new();
+    let pairs = [
+        (flags::TYPE_DOCUMENT, "document"),
+        (flags::TYPE_IMAGE, "image"),
+        (flags::TYPE_STYLESHEET, "style-sheet"),
+        (flags::TYPE_SCRIPT, "script"),
+        (flags::TYPE_FONT, "font"),
+        (flags::TYPE_XMLHTTPREQUEST, "raw"),
+        (flags::TYPE_WEBSOCKET, "raw"),
+        (flags::TYPE_PING, "raw"),
+        (flags::TYPE_MEDIA, "media"),
+        (flags::TYPE_SUBDOCUMENT, "document"),
+    ];
+    for (bit, name) in pairs {
+        if (f & bit) != 0 && !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    if out.is_empty() { None } else { Some(out) }
 }

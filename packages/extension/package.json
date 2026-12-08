@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "vite build && esbuild src/content/cosmetic-early.ts --bundle --format=iife --target=es2022 --outfile=dist/chrome/content.js --minify && esbuild src/content/scriptlets-main.ts --bundle --format=iife --target=es2022 --outfile=dist/chrome/scriptlets-main.js --minify && esbuild src/content/page-probe.ts --bundle --format=iife --target=es2022 --outfile=dist/chrome/page-probe.js --minify",
+    "build:safari": "pnpm run build && rm -rf dist/safari && cp -R dist/chrome dist/safari && cp manifest.safari.json dist/safari/manifest.json && rm -f dist/safari/devtools.html dist/safari/devtools-panel.html dist/safari/page-probe.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run"
   },

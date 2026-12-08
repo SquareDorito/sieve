@@ -53,6 +53,52 @@ export interface PauseRule {
   value: string;
 }
 
+export interface ProceduralOpPayload {
+  op: "has" | "has-text" | "xpath" | "upward-steps" | "upward-selector" | "remove" | "style";
+  selector?: string;
+  pattern?: string;
+  is_regex?: boolean;
+  case_insensitive?: boolean;
+  query?: string;
+  steps?: number;
+  declaration?: string;
+}
+
+export interface ProceduralMatchPayload {
+  rule_id: number;
+  raw: string;
+  base_selector: string;
+  ops: ProceduralOpPayload[];
+}
+
+export interface ScriptletMatchPayload {
+  rule_id: number;
+  raw: string;
+  canonical_name: string;
+  args: string[];
+}
+
+export type ContentScriptRequest =
+  | { type: "GET_COSMETIC_INIT"; hostname: string; url: string }
+  | {
+      type: "LOOKUP_GENERIC_COSMETIC";
+      hostname: string;
+      url: string;
+      classes: string[];
+      ids: string[];
+    };
+
+export interface CosmeticInitResponse {
+  paused: boolean;
+  cssSelectors: string[];
+  procedural: ProceduralMatchPayload[];
+  scriptlets: ScriptletMatchPayload[];
+}
+
+export interface GenericCosmeticResponse {
+  selectors: string[];
+}
+
 export type PopupRequest =
   | { type: "GET_POPUP_STATE"; tabId: number; url: string }
   | { type: "SET_GLOBAL_ENABLED"; enabled: boolean }

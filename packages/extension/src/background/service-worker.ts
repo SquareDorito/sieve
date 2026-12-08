@@ -4,14 +4,19 @@ import {
   TELEMETRY_FLUSH_INTERVAL_MS,
   type BackgroundToDevToolsMessage,
   type CandidateTraceEntry,
+  type ContentScriptRequest,
+  type CosmeticInitResponse,
   type DevToolsToBackgroundMessage,
   type EngineStats,
+  type GenericCosmeticResponse,
   type MatchedRuleInfo,
   type NetworkDecisionEvent,
   type PauseRule,
   type PopupRequest,
   type PopupStateResponse,
+  type ProceduralMatchPayload,
   type RuleLintWarning,
+  type ScriptletMatchPayload,
   type TelemetryEvent,
   type Verdict,
 } from "@sieve/shared-protocol";
@@ -411,11 +416,89 @@ chrome.runtime.onConnect.addListener((port) => {
   });
 });
 
-// Popup RPC Handler
+// Popup & Content Script RPC Handler
 chrome.runtime.onMessage.addListener(
-  (msg: PopupRequest, _sender, sendResponse) => {
+  (msg: PopupRequest | ContentScriptRequest, sender, sendResponse) => {
     void (async () => {
       await ensureEngineReady();
+
+      if (msg.type === "GET_COSMETIC_INIT") {
+        const tabId = sender.tab?.id ?? -1;
+        const matchedPause = findMatchingPauseRule(msg.url, pauseRules);
+        if (!globalEnabled || matchedPause !== null || !engine) {
+          sendResponse({
+            paused: true,
+            cssSelectors: [],
+            procedural: [],
+            scriptlets: [],
+          } satisfies CosmeticInitResponse);
+          return;
+        }
+
+        const activeEngine = tabSandboxEngines.get(tabId) ?? engine;
+        const cos = activeEngine.cosmeticForHostname(msg.hostname) as {
+          css_selectors: string[];
+          procedural: ProceduralMatchPayload[];
+        };
+        const scriptlets = activeEngine.scriptletsForHostname(
+          msg.hostname,
+        ) as ScriptletMatchPayload[];
+
+        // Inject audited scriptlets into MAIN world cleanly via chrome.scripting (zero eval, CSP-safe)
+        if (scriptlets.length > 0 && tabId >= 0) {
+          const payload = scriptlets.map((s) => ({
+            canonical_name: s.canonical_name,
+            args: s.args,
+          }));
+          const target: chrome.scripting.InjectionTarget =
+            sender.frameId !== undefined
+              ? { tabId, frameIds: [sender.frameId] }
+              : { tabId };
+          void chrome.scripting
+            .executeScript({ target, world: "MAIN", files: ["scriptlets-main.js"] })
+            .then(() =>
+              chrome.scripting.executeScript({
+                target,
+                world: "MAIN",
+                func: (invocations: Array<{ canonical_name: string; args: string[] }>) => {
+                  const w = window as unknown as {
+                    __sieveExecScriptlets?: (
+                      list: Array<{ canonical_name: string; args: string[] }>,
+                    ) => void;
+                  };
+                  w.__sieveExecScriptlets?.(invocations);
+                },
+                args: [payload],
+              }),
+            )
+            .catch(() => {});
+        }
+
+        sendResponse({
+          paused: false,
+          cssSelectors: cos.css_selectors ?? [],
+          procedural: cos.procedural ?? [],
+          scriptlets,
+        } satisfies CosmeticInitResponse);
+        return;
+      }
+
+      if (msg.type === "LOOKUP_GENERIC_COSMETIC") {
+        const tabId = sender.tab?.id ?? -1;
+        const matchedPause = findMatchingPauseRule(msg.url, pauseRules);
+        if (!globalEnabled || matchedPause !== null || !engine) {
+          sendResponse({ selectors: [] } satisfies GenericCosmeticResponse);
+          return;
+        }
+        const activeEngine = tabSandboxEngines.get(tabId) ?? engine;
+        const selectors = activeEngine.cosmeticForTokens(
+          msg.hostname,
+          msg.classes,
+          msg.ids,
+        ) as string[];
+        sendResponse({ selectors: selectors ?? [] } satisfies GenericCosmeticResponse);
+        return;
+      }
 
       if (msg.type === "GET_POPUP_STATE") {
         const tab = tabStates.get(msg.tabId);

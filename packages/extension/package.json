@@ -4,12 +4,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "vite build",
+    "build": "vite build && esbuild src/content/cosmetic-early.ts --bundle --format=iife --target=es2022 --outfile=dist/chrome/content.js --minify && esbuild src/content/scriptlets-main.ts --bundle --format=iife --target=es2022 --outfile=dist/chrome/scriptlets-main.js --minify",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
     "@sieve/devtools-inspector": "workspace:*",
+    "@sieve/scriptlet-runtime": "workspace:*",
     "@sieve/shared-protocol": "workspace:*",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
@@ -20,6 +21,7 @@
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "@vitejs/plugin-react": "^4.4.1",
+    "esbuild": "^0.25.0",
     "typescript": "^5.8.0",
     "vite": "^6.3.2",
     "vitest": "^3.1.0"

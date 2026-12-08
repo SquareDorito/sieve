@@ -17,3 +17,7 @@ xxhash-rust.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
+
+[[bench]]
+name = "matcher_bench"
+harness = false

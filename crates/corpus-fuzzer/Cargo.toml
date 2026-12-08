@@ -1,0 +1,17 @@
+[package]
+name = "sieve-corpus-fuzzer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "sieve-fuzzer"
+path = "src/main.rs"
+
+[dependencies]
+adblock = "0.13"
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sieve-engine-core = { path = "../engine-core" }

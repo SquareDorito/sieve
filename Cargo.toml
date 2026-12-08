@@ -4,6 +4,7 @@ members = [
     "crates/engine-core",
     "crates/engine-wasm",
     "crates/filter-cli",
+    "crates/corpus-fuzzer",
 ]
 
 [workspace.package]

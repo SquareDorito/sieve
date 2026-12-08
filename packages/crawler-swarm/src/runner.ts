@@ -37,6 +37,7 @@ async function captureRun(
 ): Promise<{ snapshot: PageTelemetrySnapshot; requests: ObservedRequest[] }> {
   const userDataDir = fs.mkdtempSync(path.join(osTmpDir(), "sieve-crawl-"));
   const args = [
+    ...(process.env.HEADED === "1" ? [] : ["--headless=new"]),
     "--no-sandbox",
     "--disable-dev-shm-usage",
     ...(extensionPath
@@ -50,7 +51,7 @@ async function captureRun(
   let context: BrowserContext | null = null;
   try {
     context = await chromium.launchPersistentContext(userDataDir, {
-      headless: !extensionPath,
+      headless: false,
       viewport: { width: 1440, height: 900 },
       args,
     });

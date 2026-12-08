@@ -1,10 +1,14 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const require = createRequire(
+  path.resolve(__dirname, "../../packages/crawler-swarm/package.json"),
+);
+const { chromium } = require("playwright");
 const extensionPath = path.resolve(__dirname, "../../packages/extension/dist/chrome");
 
 if (!fs.existsSync(path.join(extensionPath, "manifest.json"))) {
@@ -34,6 +38,7 @@ try {
   context = await chromium.launchPersistentContext(userDataDir, {
     headless: false,
     args: [
+      ...(process.env.HEADED === "1" ? [] : ["--headless=new"]),
       "--no-sandbox",
       `--disable-extensions-except=${extensionPath}`,
       `--load-extension=${extensionPath}`,
@@ -52,7 +57,13 @@ try {
   });
 
   await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "domcontentloaded" });
-  await page.waitForTimeout(800);
+  await page.waitForFunction(
+    () => {
+      const el = document.getElementById("ad-box");
+      return el && el.getBoundingClientRect().height === 0;
+    },
+    { timeout: 6000 },
+  );
 
   const adHeight = await page.evaluate(() => {
     const el = document.getElementById("ad-box");

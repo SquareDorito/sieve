@@ -349,8 +349,10 @@ fn parse_options(
                 *rule_flags |= flags::HAS_REDIRECT | flags::HAS_TYPE_INCLUDE | flags::TYPE_MEDIA;
                 *redirect = Some("noopmp4-1s".to_string());
             }
-            // Recognized no-op / browser-only hint modifiers that shouldn't error out valid lists
-            "popup" | "generichide" | "elemhide" | "specifichide" | "inline-script" => {}
+            // Cosmetic/popup-only modifiers must never be treated as blanket network rules.
+            "popup" | "generichide" | "elemhide" | "specifichide" | "inline-script" => {
+                return Err(format!("non-network modifier '${key_str}'"));
+            }
             other => {
                 return Err(format!("unsupported network option '${other}'"));
             }

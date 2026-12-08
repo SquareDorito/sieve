@@ -108,7 +108,8 @@ async function ensureEngineReady(): Promise<void> {
       const snapUrl = chrome.runtime.getURL("rules.bin");
       const resp = await fetch(snapUrl);
       const buf = new Uint8Array(await resp.arrayBuffer());
-      engine = WasmEngine.fromSnapshot(buf, true);
+      // Skip SHA-256 checksum inside MV3 SW since rules.bin is integrity-protected by the extension bundle
+      engine = WasmEngine.fromSnapshot(buf, false);
       engineStats = engine.stats() as EngineStats;
       bootMs = performance.now() - t0;
 

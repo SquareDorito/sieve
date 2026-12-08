@@ -1146,4 +1146,21 @@ $removeparam=fbclid
             .iter()
             .any(|c| c.outcome == CandidateOutcome::Matched));
     }
+
+    #[test]
+    fn generichide_is_not_treated_as_network_exception() {
+        let list = "\
+||max.com^
+@@||max.com^$generichide
+";
+        let engine = Engine::from_filter_list(list, 0);
+
+        // `$generichide` exception must not whitelist XHR network requests
+        let xhr = engine.match_request(&RequestContext {
+            url: "https://fly.live.cnn.us.prd.media.max.com/live/main.mpd",
+            source_url: "https://www.cnn.com/",
+            resource_type: ResourceType::XmlHttpRequest,
+        });
+        assert_eq!(xhr.verdict, Verdict::Blocked);
+    }
 }

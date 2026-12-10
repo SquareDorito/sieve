@@ -55,7 +55,13 @@ interface TabState {
 }
 
 const STORAGE_KEY_SETTINGS = "sieve_settings_v1";
-const STATIC_RULESET_IDS = ["ruleset_starter", "ruleset_2", "ruleset_3", "ruleset_4"];
+const STATIC_RULESET_IDS = [
+  "ruleset_starter",
+  "ruleset_2",
+  "ruleset_3",
+  "ruleset_4",
+  "ruleset_5",
+];
 const SITE_ALLOWLIST_BASE_ID = 50_000;
 
 let engine: WasmEngine | null = null;

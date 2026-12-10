@@ -25,8 +25,11 @@ enum Commands {
     /// Compile raw filter lists into a zero-copy ADBL v1 binary snapshot (.bin).
     Compile {
         /// One or more source filter list files.
-        #[arg(short, long, required = true)]
+        #[arg(short, long)]
         input: Vec<PathBuf>,
+        /// Optional directories of `.txt` filter lists to include (sorted).
+        #[arg(long)]
+        input_dir: Vec<PathBuf>,
         /// Output snapshot binary path.
         #[arg(short, long)]
         output: PathBuf,
@@ -63,20 +66,24 @@ enum Commands {
     },
     /// Export high-priority network rules to Chrome MV3 declarativeNetRequest JSON ruleset(s).
     DnrExport {
-        #[arg(short, long, required = true)]
+        #[arg(short, long)]
         input: Vec<PathBuf>,
+        #[arg(long)]
+        input_dir: Vec<PathBuf>,
         #[arg(short, long)]
         output: PathBuf,
         #[arg(long, default_value_t = 30_000)]
         max_rules: usize,
         /// Number of static ruleset shards (each up to `max_rules` rules).
-        #[arg(long, default_value_t = 4)]
+        #[arg(long, default_value_t = 5)]
         shards: usize,
     },
     /// Export rules to Apple Safari Content Blocker JSON format (iOS / macOS Safari, up to 150k rules).
     SafariExport {
-        #[arg(short, long, required = true)]
+        #[arg(short, long)]
         input: Vec<PathBuf>,
+        #[arg(long)]
+        input_dir: Vec<PathBuf>,
         #[arg(short, long)]
         output: PathBuf,
         #[arg(long, default_value_t = 150_000)]
@@ -197,7 +204,14 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<(), String> {
     match cli.command {
-        Commands::Compile { input, output } => cmd_compile(&input, &output),
+        Commands::Compile {
+            input,
+            input_dir,
+            output,
+        } => {
+            let paths = expand_inputs(&input, &input_dir)?;
+            cmd_compile(&paths, &output)
+        }
         Commands::Lint { input } => cmd_lint(&input),
         Commands::Match {
             snapshot,
@@ -214,17 +228,50 @@ fn run(cli: Cli) -> Result<(), String> {
         } => cmd_replay(snapshot.as_deref(), rules.as_deref(), &fixture),
         Commands::DnrExport {
             input,
+            input_dir,
             output,
             max_rules,
             shards,
-        } => cmd_dnr_export(&input, &output, max_rules, shards.max(1)),
+        } => {
+            let paths = expand_inputs(&input, &input_dir)?;
+            cmd_dnr_export(&paths, &output, max_rules, shards.max(1))
+        }
         Commands::SafariExport {
             input,
+            input_dir,
             output,
             max_rules,
-        } => cmd_safari_export(&input, &output, max_rules),
+        } => {
+            let paths = expand_inputs(&input, &input_dir)?;
+            cmd_safari_export(&paths, &output, max_rules)
+        }
         Commands::Fetch { sources, out_dir } => cmd_fetch(&sources, &out_dir),
     }
+}
+
+fn expand_inputs(inputs: &[PathBuf], dirs: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    let mut paths: Vec<PathBuf> = inputs.to_vec();
+    for dir in dirs {
+        if !dir.exists() {
+            continue;
+        }
+        let mut dir_files = Vec::new();
+        for entry in fs::read_dir(dir)
+            .map_err(|e| format!("failed to read directory '{}': {e}", dir.display()))?
+        {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) == Some("txt") {
+                dir_files.push(path);
+            }
+        }
+        dir_files.sort();
+        paths.extend(dir_files);
+    }
+    if paths.is_empty() {
+        return Err("no input filter list files provided".into());
+    }
+    Ok(paths)
 }
 
 fn cmd_fetch(sources_path: &Path, out_dir: &Path) -> Result<(), String> {
@@ -503,12 +550,16 @@ fn cmd_dnr_export(
     let loaded = read_inputs(inputs)?;
     let total_cap = max_rules_per_shard.saturating_mul(shards);
     let mut all_dnr_rules = Vec::new();
+    let mut seen_keys = std::collections::HashSet::<u64>::new();
 
     for (list_id, text) in &loaded {
         let report = parse_filter_list(text, *list_id);
         for rule in &report.network_rules {
             if all_dnr_rules.len() >= total_cap {
                 break;
+            }
+            if !seen_keys.insert(rule.canonical_hash) {
+                continue;
             }
             let local_id = (all_dnr_rules.len() % max_rules_per_shard) as u32 + 1;
             if let Some(dnr) = network_rule_to_dnr(rule, local_id) {

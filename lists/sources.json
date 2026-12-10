@@ -20,6 +20,69 @@
       "url": "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters.txt",
       "updateIntervalHours": 24,
       "enabled": true
+    },
+    {
+      "id": "ublock-privacy",
+      "name": "uBlock Privacy",
+      "url": "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/privacy.txt",
+      "updateIntervalHours": 24,
+      "enabled": true
+    },
+    {
+      "id": "peter-lowe",
+      "name": "Peter Lowe Ad & Tracking List",
+      "url": "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=1&mimetype=plaintext",
+      "updateIntervalHours": 24,
+      "enabled": true
+    },
+    {
+      "id": "adguard-mobile",
+      "name": "AdGuard Mobile Ads",
+      "url": "https://filters.adtidy.org/extension/ublock/filters/11.txt",
+      "updateIntervalHours": 24,
+      "enabled": true
+    },
+    {
+      "id": "hagezi-apple",
+      "name": "HaGeZi Native Apple Tracker",
+      "url": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/native.apple.txt",
+      "updateIntervalHours": 24,
+      "enabled": true
+    },
+    {
+      "id": "hagezi-xiaomi",
+      "name": "HaGeZi Native Xiaomi Tracker",
+      "url": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/native.xiaomi.txt",
+      "updateIntervalHours": 24,
+      "enabled": true
+    },
+    {
+      "id": "hagezi-huawei",
+      "name": "HaGeZi Native Huawei Tracker",
+      "url": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/native.huawei.txt",
+      "updateIntervalHours": 24,
+      "enabled": true
+    },
+    {
+      "id": "hagezi-oppo-realme",
+      "name": "HaGeZi Native Oppo/Realme Tracker",
+      "url": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/native.oppo-realme.txt",
+      "updateIntervalHours": 24,
+      "enabled": true
+    },
+    {
+      "id": "hagezi-samsung",
+      "name": "HaGeZi Native Samsung Tracker",
+      "url": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/native.samsung.txt",
+      "updateIntervalHours": 24,
+      "enabled": true
+    },
+    {
+      "id": "hagezi-tiktok",
+      "name": "HaGeZi Native TikTok Tracker",
+      "url": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/native.tiktok.txt",
+      "updateIntervalHours": 24,
+      "enabled": true
     }
   ]
 }

@@ -9,13 +9,11 @@ echo "==> Building Sieve Safari Web Extension bundle..."
 cd "$ROOT_DIR"
 pnpm --filter @sieve/extension build:safari
 
-if [ -f "lists/upstream/easylist.txt" ]; then
+if [ -d "lists/upstream" ] && [ -f "lists/upstream/easylist.txt" ]; then
   echo "==> Exporting full Safari Content Blocker JSON (up to 150,000 rules)..."
   cargo run --release -p sieve-filter-cli -- safari-export \
     --input lists/starter-rules.txt \
-    --input lists/upstream/easylist.txt \
-    --input lists/upstream/easyprivacy.txt \
-    --input lists/upstream/ublock-filters.txt \
+    --input-dir lists/upstream \
     --input lists/custom-overrides.txt \
     --output packages/extension/dist/safari/blockerList.json
 else

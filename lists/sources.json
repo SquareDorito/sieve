@@ -29,6 +29,20 @@
       "enabled": true
     },
     {
+      "id": "ublock-quick-fixes",
+      "name": "uBlock Quick Fixes",
+      "url": "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/quick-fixes.txt",
+      "updateIntervalHours": 24,
+      "enabled": true
+    },
+    {
+      "id": "ublock-unbreak",
+      "name": "uBlock Unbreak",
+      "url": "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/unbreak.txt",
+      "updateIntervalHours": 24,
+      "enabled": true
+    },
+    {
       "id": "peter-lowe",
       "name": "Peter Lowe Ad & Tracking List",
       "url": "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=1&mimetype=plaintext",

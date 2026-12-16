@@ -529,6 +529,9 @@
 /ads/banner_*.js$script
 /js/widget/ads.js$script
 /pagead.js$script
+||cdn.concert.io/lib/concert-ads/$script
+||s.yimg.com/eh/prebid-config/
+||kjfhenoqfyfljo.com^
 /adserver/vast^$xmlhttprequest
 /prebid/hb-*.js$script
 /telemetry/beacon^$ping

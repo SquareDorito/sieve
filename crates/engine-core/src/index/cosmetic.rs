@@ -83,10 +83,10 @@ impl CosmeticIndex {
                 if rule.is_exception {
                     generic_exceptions.insert(rule.base_selector.clone());
                 } else if !rule.is_procedural() {
-                    if let Some(cls) = extract_simple_class(&rule.base_selector) {
-                        class_entries.push((idx, cls.to_string()));
-                    } else if let Some(id) = extract_simple_id(&rule.base_selector) {
+                    if let Some(id) = extract_indexable_id(&rule.base_selector) {
                         id_entries.push((idx, id.to_string()));
+                    } else if let Some(cls) = extract_indexable_class(&rule.base_selector) {
+                        class_entries.push((idx, cls.to_string()));
                     } else {
                         generic_unindexed.push(idx);
                     }
@@ -305,30 +305,66 @@ fn build_exact_token_index(entries: &[(u32, String)]) -> TokenIndex {
     TokenIndex::from_raw(buckets, rule_ids, Vec::new())
 }
 
-fn extract_simple_class(selector: &str) -> Option<&str> {
-    let rest = selector.strip_prefix('.')?;
-    if !rest.is_empty()
-        && rest
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        Some(rest)
-    } else {
-        None
+/// Extracts a mandatory `#id` token from a generic CSS selector (e.g. `#ad-top`, `div#ad-top`,
+/// `div#ad-top > iframe`) so it can be delivered on-demand instead of bloating every page's early CSS.
+fn extract_indexable_id(selector: &str) -> Option<&str> {
+    if selector.contains(',') {
+        return None;
     }
+    let bytes = selector.as_bytes();
+    let mut in_bracket = false;
+    let mut in_paren = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        match b {
+            b'[' => in_bracket = true,
+            b']' => in_bracket = false,
+            b'(' => in_paren += 1,
+            b')' => in_paren = in_paren.saturating_sub(1),
+            b'#' if !in_bracket && in_paren == 0 => {
+                let rest = &selector[i + 1..];
+                let end = rest
+                    .bytes()
+                    .position(|c| !(c.is_ascii_alphanumeric() || c == b'-' || c == b'_'))
+                    .unwrap_or(rest.len());
+                if end >= 2 {
+                    return Some(&rest[..end]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
-fn extract_simple_id(selector: &str) -> Option<&str> {
-    let rest = selector.strip_prefix('#')?;
-    if !rest.is_empty()
-        && rest
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        Some(rest)
-    } else {
-        None
+/// Extracts a mandatory `.class` token from a generic CSS selector (e.g. `.ad-banner`,
+/// `ins.adsbygoogle`, `div.ad-slot > iframe`) for on-demand delivery.
+fn extract_indexable_class(selector: &str) -> Option<&str> {
+    if selector.contains(',') {
+        return None;
     }
+    let bytes = selector.as_bytes();
+    let mut in_bracket = false;
+    let mut in_paren = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        match b {
+            b'[' => in_bracket = true,
+            b']' => in_bracket = false,
+            b'(' => in_paren += 1,
+            b')' => in_paren = in_paren.saturating_sub(1),
+            b'.' if !in_bracket && in_paren == 0 => {
+                let rest = &selector[i + 1..];
+                let end = rest
+                    .bytes()
+                    .position(|c| !(c.is_ascii_alphanumeric() || c == b'-' || c == b'_'))
+                    .unwrap_or(rest.len());
+                if end >= 2 {
+                    return Some(&rest[..end]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -362,5 +398,26 @@ videoplatform.test##+js(set, canRunAds, true)
         let scripts = idx.scriptlets_for_hostname("videoplatform.test");
         assert_eq!(scripts.len(), 1);
         assert_eq!(scripts[0].canonical_name, "set-constant");
+    }
+
+    #[test]
+    fn compound_tag_class_and_id_selectors_are_indexed_on_demand() {
+        let list = "\
+##ins.adsbygoogle
+##div#top-ad-slot > iframe
+##div[data-ad-slot]
+";
+        let report = parse_filter_list(list, 0);
+        let idx = CosmeticIndex::build(report.cosmetic_rules, report.scriptlet_rules);
+
+        let early = idx.lookup_for_hostname("news.example.com");
+        assert!(early.css_selectors.contains(&"div[data-ad-slot]".to_string()));
+        assert!(!early.css_selectors.contains(&"ins.adsbygoogle".to_string()));
+        assert!(!early.css_selectors.contains(&"div#top-ad-slot > iframe".to_string()));
+
+        let on_demand =
+            idx.lookup_generic_tokens("news.example.com", &["adsbygoogle"], &["top-ad-slot"]);
+        assert!(on_demand.contains(&"ins.adsbygoogle".to_string()));
+        assert!(on_demand.contains(&"div#top-ad-slot > iframe".to_string()));
     }
 }

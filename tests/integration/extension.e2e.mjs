@@ -24,6 +24,7 @@ const server = http.createServer((req, res) => {
   <body>
     <main id="content">Article body text</main>
     <div id="ad-box" class="ad-banner" style="width:728px;height:90px;">Sponsored Banner</div>
+    <ins id="adsense-slot" class="adsbygoogle" style="display:block;width:300px;height:250px;">AdSense</ins>
     <script src="https://googleads.g.doubleclick.net/pagead/ads.js"></script>
   </body>
 </html>`);
@@ -56,27 +57,34 @@ try {
     }
   });
 
-  await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "domcontentloaded" });
+  // Navigate with tracking params to verify `$removeparam` stripping alongside blocking & cosmetics
+  await page.goto(`http://127.0.0.1:${port}/?fbclid=track123&keep=1`, {
+    waitUntil: "domcontentloaded",
+  });
   await page.waitForFunction(
     () => {
-      const el = document.getElementById("ad-box");
-      return el && el.getBoundingClientRect().height === 0;
+      const a = document.getElementById("ad-box");
+      const b = document.getElementById("adsense-slot");
+      return (
+        a &&
+        b &&
+        a.getBoundingClientRect().height === 0 &&
+        b.getBoundingClientRect().height === 0
+      );
     },
     { timeout: 6000 },
   );
 
-  const adHeight = await page.evaluate(() => {
-    const el = document.getElementById("ad-box");
-    return el ? el.getBoundingClientRect().height : -1;
-  });
-
+  const finalUrl = page.url();
+  if (finalUrl.includes("fbclid=") || !finalUrl.includes("keep=1")) {
+    throw new Error(`Expected fbclid stripped while preserving keep=1, got: ${finalUrl}`);
+  }
   if (!doubleclickBlocked) {
     throw new Error("Expected doubleclick.net script to be blocked by Sieve DNR");
   }
-  if (adHeight !== 0) {
-    throw new Error(`Expected .ad-banner height to collapse to 0, got ${adHeight}`);
-  }
-  console.log("PASS: Chrome MV3 extension E2E verified (network block + cosmetic collapse)");
+  console.log(
+    "PASS: Chrome MV3 extension E2E verified (DNR block + $removeparam + generic & compound cosmetic collapse)",
+  );
 } finally {
   await context?.close().catch(() => {});
   server.close();

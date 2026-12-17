@@ -232,7 +232,13 @@ function updateBadge(tabId: number, count: number): void {
   chrome.action
     .setBadgeBackgroundColor?.({
       tabId,
-      color: globalEnabled ? "#2B4C7E" : "#8F8A7E",
+      color: globalEnabled ? "#F5F3EE" : "#D6D1C7",
+    })
+    ?.catch?.(() => {});
+  chrome.action
+    .setBadgeTextColor?.({
+      tabId,
+      color: globalEnabled ? "#1C1B19" : "#6E6A63",
     })
     ?.catch?.(() => {});
 }

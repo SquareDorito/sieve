@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Sieve",
   "version": "0.1.0",
-  "description": "Low-latency Rust/WASM content filter with a minimal DevTools trace inspector and rule sandbox.",
+  "description": "Low-latency Rust/WASM content filter for Firefox and Ladybird (webRequestBlocking).",
   "browser_specific_settings": {
     "gecko": {
       "id": "sieve@squaredorito.dev",
@@ -12,6 +12,7 @@
   "permissions": [
     "webRequest",
     "webRequestBlocking",
+    "scripting",
     "storage",
     "tabs"
   ],
@@ -31,7 +32,14 @@
     "scripts": ["background.js"],
     "type": "module"
   },
-  "devtools_page": "devtools.html",
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ],
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
   }

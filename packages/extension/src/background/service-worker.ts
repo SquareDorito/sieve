@@ -63,6 +63,7 @@ const STATIC_RULESET_IDS = [
   "ruleset_5",
 ];
 const SITE_ALLOWLIST_BASE_ID = 50_000;
+const HAS_DNR = typeof chrome.declarativeNetRequest !== "undefined";
 
 let engine: WasmEngine | null = null;
 let engineStats: EngineStats | null = null;
@@ -161,6 +162,7 @@ async function persistSettings(): Promise<void> {
 }
 
 async function syncDnrGlobalAndSiteRules(): Promise<void> {
+  if (!HAS_DNR) return;
   try {
     await chrome.declarativeNetRequest.updateEnabledRulesets(
       globalEnabled
@@ -224,24 +226,29 @@ function flushAllTelemetry(): void {
 }
 
 function updateBadge(tabId: number, count: number): void {
-  if (tabId < 0) return;
+  if (tabId < 0 || typeof chrome.action === "undefined") return;
   const text = !globalEnabled ? "OFF" : count > 0 ? String(count) : "";
-  chrome.action.setBadgeText({ tabId, text }).catch(() => {});
+  chrome.action.setBadgeText?.({ tabId, text })?.catch?.(() => {});
   chrome.action
-    .setBadgeBackgroundColor({
+    .setBadgeBackgroundColor?.({
       tabId,
       color: globalEnabled ? "#2B4C7E" : "#8F8A7E",
     })
-    .catch(() => {});
+    ?.catch?.(() => {});
 }
 
-// Observe all requests in Chrome MV3 (skipped cleanly on iOS Safari where webRequest is unavailable).
+// Observe (Chrome MV3) or synchronously block (Firefox / Ladybird webRequestBlocking) via WASM.
 if (typeof chrome.webRequest !== "undefined" && chrome.webRequest?.onBeforeRequest) {
-chrome.webRequest.onBeforeRequest.addListener(
-  (details) => {
-    if (details.tabId < 0) return;
-    if (details.url.startsWith("chrome-extension://") || details.url.startsWith("chrome://")) {
-      return;
+  const onBeforeRequestHandler = (
+    details: chrome.webRequest.WebRequestBodyDetails,
+  ): chrome.webRequest.BlockingResponse | undefined => {
+    if (
+      details.tabId < 0 ||
+      details.url.startsWith("chrome-extension://") ||
+      details.url.startsWith("moz-extension://") ||
+      details.url.startsWith("chrome://")
+    ) {
+      return undefined;
     }
 
     const tab = getOrCreateTab(details.tabId);
@@ -253,16 +260,20 @@ chrome.webRequest.onBeforeRequest.addListener(
       updateBadge(details.tabId, 0);
     }
 
-    const sourceUrl = details.initiator || tab.url || details.url;
+    const sourceUrl =
+      details.initiator ||
+      (details as unknown as { originUrl?: string; documentUrl?: string }).originUrl ||
+      (details as unknown as { documentUrl?: string }).documentUrl ||
+      tab.url ||
+      details.url;
     const pageUrl = tab.url || sourceUrl;
     const matchedPause = findMatchingPauseRule(pageUrl, pauseRules);
     const paused = !globalEnabled || matchedPause !== null;
 
     const activeEngine = tabSandboxEngines.get(details.tabId) ?? engine;
     if (!activeEngine) {
-      // Kick off lazy WASM boot if MV3 service worker just woke up
       void ensureEngineReady();
-      return;
+      return undefined;
     }
 
     const t0 = performance.now();
@@ -320,9 +331,31 @@ chrome.webRequest.onBeforeRequest.addListener(
     }
 
     enqueueTelemetry(details.tabId, event);
-  },
-  { urls: ["<all_urls>"] },
-);
+
+    // On Firefox / Ladybird (no DNR), enforce blocking & $removeparam directly via WASM!
+    if (!HAS_DNR) {
+      if (event.verdict === "BLOCKED" || event.verdict === "REDIRECTED") {
+        return { cancel: true };
+      }
+      if (event.verdict === "PARAM_STRIPPED" && event.rewrittenUrl) {
+        return { redirectUrl: event.rewrittenUrl };
+      }
+    }
+    return undefined;
+  };
+
+  if (!HAS_DNR) {
+    chrome.webRequest.onBeforeRequest.addListener(
+      onBeforeRequestHandler,
+      { urls: ["<all_urls>"] },
+      ["blocking"],
+    );
+  } else {
+    chrome.webRequest.onBeforeRequest.addListener(
+      onBeforeRequestHandler,
+      { urls: ["<all_urls>"] },
+    );
+  }
 }
 
 // Persistent DevTools Inspector Port Connection
@@ -409,15 +442,17 @@ chrome.runtime.onConnect.addListener((port) => {
 
       // Sync tab-scoped Chrome MV3 session DNR rules so live Chrome traffic reflects sandbox immediately
       const baseId = 100_000 + (msg.tabId % 500) * 200;
-      const dnrRules = compileSandboxToDnrRules(msg.rulesText, msg.tabId, baseId);
-      try {
-        await chrome.declarativeNetRequest.updateSessionRules({
-          removeRuleIds: tab.sessionDnrIds,
-          addRules: dnrRules,
-        });
-        tab.sessionDnrIds = dnrRules.map((r) => r.id);
-      } catch (err) {
-        console.warn("[Sieve] Failed to update session DNR rules:", err);
+      const dnrRules = HAS_DNR ? compileSandboxToDnrRules(msg.rulesText, msg.tabId, baseId) : [];
+      if (HAS_DNR) {
+        try {
+          await chrome.declarativeNetRequest.updateSessionRules({
+            removeRuleIds: tab.sessionDnrIds,
+            addRules: dnrRules,
+          });
+          tab.sessionDnrIds = dnrRules.map((r) => r.id);
+        } catch (err) {
+          console.warn("[Sieve] Failed to update session DNR rules:", err);
+        }
       }
 
       port.postMessage({
@@ -612,7 +647,7 @@ chrome.runtime.onMessage.addListener(
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   const tab = tabStates.get(tabId);
-  if (tab && tab.sessionDnrIds.length > 0) {
+  if (HAS_DNR && tab && tab.sessionDnrIds.length > 0) {
     chrome.declarativeNetRequest
       .updateSessionRules({ removeRuleIds: tab.sessionDnrIds })
       .catch(() => {});

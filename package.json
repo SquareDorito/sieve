@@ -11,7 +11,9 @@
     "snapshot:build": "PATH=\"$HOME/.cargo/bin:$PATH\" cargo run --release -p sieve-filter-cli -- compile --input lists/starter-rules.txt --output packages/extension/public/rules.bin && PATH=\"$HOME/.cargo/bin:$PATH\" cargo run --release -p sieve-filter-cli -- dnr-export --input lists/starter-rules.txt --output packages/extension/public/dnr-ruleset.json",
     "snapshot:build:full": "PATH=\"$HOME/.cargo/bin:$PATH\" cargo run --release -p sieve-filter-cli -- compile --input lists/starter-rules.txt --input-dir lists/upstream --input lists/custom-overrides.txt --output packages/extension/public/rules.bin && PATH=\"$HOME/.cargo/bin:$PATH\" cargo run --release -p sieve-filter-cli -- dnr-export --input lists/starter-rules.txt --input-dir lists/upstream --input lists/custom-overrides.txt --output packages/extension/public/dnr-ruleset.json",
     "safari:build": "pnpm --filter @sieve/extension build:safari && PATH=\"$HOME/.cargo/bin:$PATH\" cargo run --release -p sieve-filter-cli -- safari-export --input lists/starter-rules.txt --output packages/extension/dist/safari/blockerList.json",
-    "safari:ios": "bash scripts/build-ios-safari.sh"
+    "safari:ios": "bash scripts/build-ios-safari.sh",
+    "firefox:build": "pnpm --filter @sieve/extension build:firefox",
+    "ladybird:run": "pnpm --filter @sieve/extension build:firefox && /Applications/Ladybird.app/Contents/MacOS/Ladybird --load-extension \"$(pwd)/packages/extension/dist/firefox\""
   },
   "devDependencies": {
     "turbo": "^2.5.0",
